@@ -21,7 +21,7 @@ def export_ai(source, output, start, end, filters, ffmpeg, ffprobe, model_dir, o
         raw, scaled = Path(folder) / 'raw', Path(folder) / 'scaled'
         raw.mkdir(); scaled.mkdir()
         on_status('Извлечение кадров…')
-        command = [ffmpeg, '-v', 'error', '-y', '-ss', str(start), '-i', source, '-t', str(end-start), '-vsync', '0']
+        command = [ffmpeg, '-v', 'error', '-y', '-ss', str(start), '-i', source, '-t', str(end-start)]
         if filters:
             command += ['-vf', filters]
         stage(command + [str(raw / '%08d.png')], on_process)
