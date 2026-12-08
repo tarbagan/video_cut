@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -45,6 +46,7 @@ class App(tk.Tk):
         self.playing = False
         self.drag_marker = None
         self.play_process = None
+        self.audio_process = None
         style = ttk.Style(self)
         style.theme_use('clam')
         style.configure('TFrame', background=BG)
@@ -109,7 +111,7 @@ class App(tk.Tk):
         ttk.Label(sidebar, text='ФОРМАТ КАДРА', style='Title.TLabel').pack(anchor='w', pady=(0, 12))
         ttk.Combobox(sidebar, textvariable=self.preset, values=list(PRESETS), state='readonly').pack(fill='x')
         ttk.Checkbutton(sidebar, text='Деинтерлейс BWDIF', variable=self.deinterlace).pack(anchor='w', pady=(20, 4))
-        ttk.Checkbutton(sidebar, text='Увеличить разрешение · Lanczos', variable=self.upscale).pack(anchor='w')
+        ttk.Checkbutton(sidebar, text='ИИ увеличение 2× · Real-ESRGAN', variable=self.upscale).pack(anchor='w')
         ttk.Label(sidebar, text='Кодек H.264 · качество CRF 18 · MP4', style='Muted.TLabel').pack(anchor='w', pady=(20, 0))
         footer = ttk.Frame(self)
         footer.pack(fill='x', padx=24, pady=20)
@@ -244,8 +246,6 @@ class App(tk.Tk):
         if size:
             w, h = size
             chain += [f'scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos', f'crop={w}:{h}']
-        elif self.upscale.get():
-            chain.append('scale=iw*2:ih*2:flags=lanczos')
         return ','.join(chain)
 
     def command(self, output):
@@ -276,12 +276,18 @@ class App(tk.Tk):
         self.play_button.configure(text='▶  Воспроизвести')
         if self.play_process and self.play_process.poll() is None:
             self.play_process.terminate()
+        if self.audio_process and self.audio_process.poll() is None:
+            self.audio_process.terminate()
 
     def play_stream(self):
         start = max(self.position.get(), self.seconds(self.start.get()))
         end = self.seconds(self.end.get())
         cmd = [executable('ffmpeg'), '-v', 'error', '-ss', str(start), '-i', self.source.get(), '-t', str(end-start), '-vf', 'fps=15,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
         self.play_process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        player = executable('ffplay')
+        if player:
+            audio_cmd = [player, '-nodisp', '-autoexit', '-loglevel', 'quiet', '-ss', str(start), '-t', str(end-start), '-vn', self.source.get()]
+            self.audio_process = subprocess.Popen(audio_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
         frame_size = 640*360*3
         index = 0
         began = time.monotonic()
@@ -319,7 +325,18 @@ class App(tk.Tk):
             return
         self.status.set('Экспорт выполняется…')
         def run():
-            self.process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            if self.upscale.get():
+                try:
+                    from ai_export import export_ai
+                    base = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
+                    export_ai(self.source.get(), output, self.seconds(self.start.get()), self.seconds(self.end.get()), self.filters(), executable('ffmpeg'), executable('ffprobe'), base / 'realesrgan', lambda p: setattr(self, 'process', p), lambda status: self.after(0, lambda: self.status.set(status)))
+                    self.after(0, lambda: self.status.set('Готово: ' + output))
+                except Exception as exc:
+                    error = str(exc)
+                    self.after(0, lambda: messagebox.showerror('ИИ экспорт', error))
+                    self.after(0, lambda: self.status.set('Ошибка ИИ экспорта'))
+                return
+            self.process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
             _, stderr = self.process.communicate()
             code = self.process.returncode
             self.after(0, lambda: self.status.set('Готово: ' + output if code == 0 else 'Экспорт остановлен или завершился с ошибкой'))

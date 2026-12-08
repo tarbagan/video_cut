@@ -4,3 +4,6 @@ build/
 dist/
 *.spec
 build-log.txt
+realesrgan/
+realesrgan.zip
+ai-test.mp4
