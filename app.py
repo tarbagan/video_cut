@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,15 @@ class App(tk.Tk):
         self.deinterlace = tk.BooleanVar(value=True)
         self.upscale = tk.BooleanVar()
         self.nvidia = tk.BooleanVar(value=True)
+        self.settings_file = Path(os.environ.get('APPDATA', str(Path.home()))) / 'DubCut' / 'settings.json'
+        try:
+            saved_model = json.loads(self.settings_file.read_text(encoding='utf-8')).get('model_dir', '')
+        except (OSError, ValueError):
+            saved_model = ''
+        for existing_model in (Path(r'C:\PythonProgect\Restoration_Photos\Real-ESRGAN'), Path(r'C:\PythonProgect\VideoGen\tools\realesrgan-ncnn-vulkan')):
+            if not saved_model and (existing_model / 'realesrgan-ncnn-vulkan.exe').is_file():
+                saved_model = str(existing_model)
+        self.model_dir = tk.StringVar(value=saved_model)
         self.status = tk.StringVar(value='Откройте видео, чтобы начать')
         self.info = tk.StringVar(value='Нет открытого файла')
         self.position = tk.DoubleVar()
@@ -113,6 +123,8 @@ class App(tk.Tk):
         ttk.Combobox(sidebar, textvariable=self.preset, values=list(PRESETS), state='readonly').pack(fill='x')
         ttk.Checkbutton(sidebar, text='Деинтерлейс BWDIF', variable=self.deinterlace).pack(anchor='w', pady=(20, 4))
         ttk.Checkbutton(sidebar, text='ИИ увеличение 2× · Real-ESRGAN', variable=self.upscale).pack(anchor='w')
+        ttk.Button(sidebar, text='Папка модели…', command=self.choose_model).pack(anchor='w', pady=(8, 0))
+        ttk.Label(sidebar, textvariable=self.model_dir, style='Muted.TLabel', wraplength=250).pack(anchor='w', pady=(3, 0))
         ttk.Checkbutton(sidebar, text='NVIDIA GPU · быстрый экспорт', variable=self.nvidia).pack(anchor='w', pady=(10, 0))
         ttk.Label(sidebar, text='H.264 · MP4 · NVENC или x264', style='Muted.TLabel').pack(anchor='w', pady=(20, 0))
         footer = ttk.Frame(self)
@@ -146,6 +158,18 @@ class App(tk.Tk):
         self.draw_timeline()
         self.show_frame(0)
         self.status.set('Видео готово')
+
+    def choose_model(self):
+        selected = filedialog.askdirectory(title='Выберите папку с realesrgan-ncnn-vulkan.exe', initialdir=self.model_dir.get() or str(Path.home()))
+        if not selected:
+            return
+        folder = Path(selected)
+        if not (folder / 'realesrgan-ncnn-vulkan.exe').is_file() or not (folder / 'models').is_dir():
+            messagebox.showerror('Модель', 'Нужна папка с realesrgan-ncnn-vulkan.exe и подпапкой models')
+            return
+        self.model_dir.set(str(folder))
+        self.settings_file.parent.mkdir(parents=True, exist_ok=True)
+        self.settings_file.write_text(json.dumps({'model_dir': str(folder)}, ensure_ascii=False), encoding='utf-8')
 
     def seconds(self, value):
         parts = value.split(':')
@@ -339,7 +363,8 @@ class App(tk.Tk):
                     from ai_export import export_ai
                     base = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
                     bundled = Path(getattr(sys, '_MEIPASS', base)) / 'realesrgan'
-                    model_dir = bundled if (bundled / 'realesrgan-ncnn-vulkan.exe').is_file() else base / 'realesrgan'
+                    custom = Path(self.model_dir.get()) if self.model_dir.get() else None
+                    model_dir = custom if custom and (custom / 'realesrgan-ncnn-vulkan.exe').is_file() else bundled if (bundled / 'realesrgan-ncnn-vulkan.exe').is_file() else base / 'realesrgan'
                     export_ai(self.source.get(), output, self.seconds(self.start.get()), self.seconds(self.end.get()), self.filters(), executable('ffmpeg'), executable('ffprobe'), model_dir, lambda p: setattr(self, 'process', p), lambda status: self.after(0, lambda: self.status.set(status)), self.nvidia.get())
                     self.after(0, lambda: self.status.set('Готово: ' + output))
                 except Exception as exc:
