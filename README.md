@@ -1,5 +1,9 @@
 # Dub Cut
 
+## Готовая Windows-сборка
+
+Запустите `dist/DubCut.exe`. Папка `dist/fmpeg/bin` должна находиться рядом с EXE. Для самостоятельной пересборки: `py -3.12 -m pip install pillow pyinstaller`, затем `py -3.12 -m PyInstaller --onefile --windowed --name DubCut app.py` и скопируйте `fmpeg` в `dist`.
+
 Простое Windows GUI для точной нарезки видео с FFmpeg, деинтерлейсом BWDIF и шаблонами кадрирования.
 
 ## Запуск

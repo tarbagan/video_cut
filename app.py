@@ -2,6 +2,7 @@ import io
 import json
 import shutil
 import subprocess
+import sys
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -12,7 +13,8 @@ PRESETS = {'Оригинал': None, 'Вертикальное 9:16 · 1080×192
 BG, PANEL, INK, MUTED, ACCENT = '#11151d', '#1b2230', '#edf2fa', '#99a8bd', '#43b6e8'
 
 def executable(name):
-    local = Path(__file__).resolve().parent / 'fmpeg' / 'bin' / (name + '.exe')
+    base = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
+    local = base / 'fmpeg' / 'bin' / (name + '.exe')
     return str(local) if local.is_file() else shutil.which(name)
 
 def stamp(seconds):

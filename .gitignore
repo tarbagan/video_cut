@@ -1,2 +1,6 @@
 __pycache__/
 fmpeg/
+build/
+dist/
+*.spec
+build-log.txt
