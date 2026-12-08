@@ -104,14 +104,20 @@ class App(tk.Tk):
         ttk.Button(controls, text='▶ от A', command=lambda: self.seek_marker(self.start, True)).pack(side='right', padx=6)
         ttk.Button(controls, text='К A', command=lambda: self.seek_marker(self.start)).pack(side='right')
         ttk.Button(controls, text='К B', command=lambda: self.seek_marker(self.end)).pack(side='right', padx=6)
+        ttk.Button(controls, text='Копировать время', command=self.copy_playhead_time).pack(side='right', padx=6)
         self.slider = ttk.Scale(left, from_=0, to=1, variable=self.position, command=self.scrub)
-        self.slider.pack(fill='x', pady=(10, 0))
+        self.slider.pack(fill='x', pady=(34, 0))
+        self.position_label = tk.Label(left, text=stamp(0), bg=ACCENT, fg=BG, padx=7, pady=3, font=('Segoe UI Semibold', 9))
+        self.slider.bind('<Configure>', lambda _event: self.update_position_label())
+        self.slider.bind('<Button-3>', self.show_slider_menu)
+        self.after_idle(self.update_position_label)
         self.timeline = tk.Canvas(left, height=32, bg=BG, highlightthickness=0, cursor='hand2')
         self.timeline.pack(fill='x', pady=(4, 0))
         self.timeline.bind('<Configure>', lambda _event: self.draw_timeline())
         self.timeline.bind('<Button-1>', self.timeline_down)
         self.timeline.bind('<B1-Motion>', self.timeline_drag)
         self.timeline.bind('<ButtonRelease-1>', lambda _event: setattr(self, 'drag_marker', None))
+        self.timeline.bind('<Button-3>', self.show_timeline_menu)
         zoom_row = ttk.Frame(left)
         zoom_row.pack(fill='x')
         ttk.Label(zoom_row, text='Масштаб шкалы', style='Muted.TLabel').pack(side='left')
@@ -129,7 +135,10 @@ class App(tk.Tk):
         ttk.Label(sidebar, text='ФРАГМЕНТ', style='Title.TLabel').pack(anchor='w', pady=(0, 14))
         for label, variable in [('Начало', self.start), ('Конец', self.end)]:
             ttk.Label(sidebar, text=label).pack(anchor='w', pady=(5, 3))
-            ttk.Entry(sidebar, textvariable=variable).pack(fill='x')
+            entry = ttk.Entry(sidebar, textvariable=variable)
+            entry.pack(fill='x')
+            entry.bind('<Button-3>', lambda event, widget=entry: self.show_entry_menu(event, widget))
+            entry.bind('<Control-a>', lambda _event, widget=entry: (widget.select_range(0, tk.END), 'break')[1])
         row = ttk.Frame(sidebar)
         row.pack(fill='x', pady=(8, 24))
         ttk.Button(row, text='Начало ← кадр', command=lambda: self.mark(self.start)).pack(side='left')
@@ -190,6 +199,7 @@ class App(tk.Tk):
         self.slider.configure(to=self.duration)
         self.total_label.configure(text=stamp(self.duration))
         self.position.set(0)
+        self.update_position_label()
         self.draw_timeline()
         self.show_frame(0)
         self.status.set('Видео готово')
@@ -219,6 +229,7 @@ class App(tk.Tk):
         if self.playing:
             self.stop_playback()
         self.now_label.configure(text=stamp(float(value)))
+        self.update_position_label()
         self.draw_timeline()
         self.preview_token += 1
         token = self.preview_token
@@ -255,6 +266,54 @@ class App(tk.Tk):
     def mark(self, variable):
         variable.set(stamp(self.position.get()))
         self.draw_timeline()
+
+    def copy_time(self, value):
+        self.clipboard_clear()
+        self.clipboard_append(stamp(value))
+        self.update()
+        self.status.set('Время скопировано: ' + stamp(value))
+
+    def copy_playhead_time(self):
+        self.copy_time(self.position.get())
+
+    def update_position_label(self):
+        if not hasattr(self, 'position_label') or not self.slider.winfo_exists():
+            return
+        self.position_label.configure(text=stamp(self.position.get()))
+        width = self.slider.winfo_width()
+        fraction = self.position.get() / max(self.duration, 1)
+        x = max(0, min(width-95, int(12 + fraction * max(width-24, 1) - 46)))
+        self.position_label.place(in_=self.slider, x=x, y=-29)
+
+    def show_entry_menu(self, event, entry):
+        menu = tk.Menu(self, tearoff=False)
+        menu.add_command(label='Вырезать', command=lambda: entry.event_generate('<<Cut>>'))
+        menu.add_command(label='Копировать', command=lambda: entry.event_generate('<<Copy>>'))
+        menu.add_command(label='Вставить', command=lambda: entry.event_generate('<<Paste>>'))
+        menu.add_separator()
+        menu.add_command(label='Вставить время бегунка', command=lambda: (entry.delete(0, tk.END), entry.insert(0, stamp(self.position.get()))))
+        menu.add_command(label='Выделить всё', command=lambda: entry.select_range(0, tk.END))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def show_slider_menu(self, event):
+        menu = tk.Menu(self, tearoff=False)
+        menu.add_command(label='Копировать время бегунка', command=self.copy_playhead_time)
+        menu.add_command(label='Установить A по бегунку', command=lambda: self.mark(self.start))
+        menu.add_command(label='Установить B по бегунку', command=lambda: self.mark(self.end))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def show_timeline_menu(self, event):
+        if not self.duration:
+            return
+        left, span = self.visible_range()
+        value = max(0, min(self.duration, left + (event.x-12) / max(self.timeline.winfo_width()-24, 1) * span))
+        value = round(value * self.fps) / self.fps
+        menu = tk.Menu(self, tearoff=False)
+        menu.add_command(label='Скопировать время ' + stamp(value), command=lambda: self.copy_time(value))
+        menu.add_command(label='Перейти сюда', command=lambda: (self.position.set(value), self.scrub(value)))
+        menu.add_command(label='Установить A здесь', command=lambda: (self.start.set(stamp(value)), self.draw_timeline()))
+        menu.add_command(label='Установить B здесь', command=lambda: (self.end.set(stamp(value)), self.draw_timeline()))
+        menu.tk_popup(event.x_root, event.y_root)
 
     def seek_marker(self, variable, play=False):
         try:
@@ -440,6 +499,7 @@ class App(tk.Tk):
             self.paint(image)
             self.position.set(position)
             self.now_label.configure(text=stamp(position))
+            self.update_position_label()
             self.draw_timeline()
 
     def export(self):
