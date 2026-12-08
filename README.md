@@ -4,7 +4,7 @@
 
 Запустите `dist/DubCut.exe`. Папка `dist/fmpeg/bin` должна находиться рядом с EXE. Для самостоятельной пересборки: `py -3.12 -m pip install pillow pyinstaller`, затем `py -3.12 -m PyInstaller --onefile --windowed --name DubCut app.py` и скопируйте `fmpeg` в `dist`.
 
-Для ИИ увеличения 2× положите официальный пакет Real-ESRGAN NCNN Vulkan в `dist/realesrgan` (EXE и папка `models`). В готовой локальной сборке он уже скопирован. Просмотр со звуком использует `ffplay -nodisp` без отдельного окна.
+Модель Real-ESRGAN встроена в готовый EXE. Для самостоятельной сборки скачайте [официальный пакет Real-ESRGAN для Windows](https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip), распакуйте в `realesrgan` и добавьте к команде PyInstaller: `--add-data "realesrgan\models;realesrgan\models" --add-binary "realesrgan\realesrgan-ncnn-vulkan.exe;realesrgan" --add-binary "realesrgan\vcomp140.dll;realesrgan"`. Просмотр со звуком использует `ffplay -nodisp` без отдельного окна.
 
 Простое Windows GUI для точной нарезки видео с FFmpeg, деинтерлейсом BWDIF и шаблонами кадрирования.
 

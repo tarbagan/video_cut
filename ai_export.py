@@ -14,7 +14,7 @@ def stage(command, on_process, cwd=None):
 def export_ai(source, output, start, end, filters, ffmpeg, ffprobe, model_dir, on_process, on_status, nvidia=True):
     model = model_dir / 'realesrgan-ncnn-vulkan.exe'
     if not model.is_file():
-        raise RuntimeError('Модель Real-ESRGAN не найдена рядом с программой')
+        raise RuntimeError(f'Модель Real-ESRGAN не найдена: {model}. Скачайте официальный пакет по ссылке в README и распакуйте в папку realesrgan рядом с DubCut.exe')
     probe = subprocess.run([ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=r_frame_rate', '-of', 'default=noprint_wrappers=1:nokey=1', source], capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
     fps = probe.stdout.strip() or '25'
     with tempfile.TemporaryDirectory(prefix='dubcut_') as folder:

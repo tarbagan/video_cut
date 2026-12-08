@@ -338,7 +338,9 @@ class App(tk.Tk):
                 try:
                     from ai_export import export_ai
                     base = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
-                    export_ai(self.source.get(), output, self.seconds(self.start.get()), self.seconds(self.end.get()), self.filters(), executable('ffmpeg'), executable('ffprobe'), base / 'realesrgan', lambda p: setattr(self, 'process', p), lambda status: self.after(0, lambda: self.status.set(status)), self.nvidia.get())
+                    bundled = Path(getattr(sys, '_MEIPASS', base)) / 'realesrgan'
+                    model_dir = bundled if (bundled / 'realesrgan-ncnn-vulkan.exe').is_file() else base / 'realesrgan'
+                    export_ai(self.source.get(), output, self.seconds(self.start.get()), self.seconds(self.end.get()), self.filters(), executable('ffmpeg'), executable('ffprobe'), model_dir, lambda p: setattr(self, 'process', p), lambda status: self.after(0, lambda: self.status.set(status)), self.nvidia.get())
                     self.after(0, lambda: self.status.set('Готово: ' + output))
                 except Exception as exc:
                     error = str(exc)
