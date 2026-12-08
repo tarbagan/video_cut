@@ -148,7 +148,7 @@ class App(tk.Tk):
         ttk.Checkbutton(sidebar, text='Деинтерлейс BWDIF', variable=self.deinterlace).pack(anchor='w', pady=(20, 4))
         ttk.Label(sidebar, text='Порядок полей', style='Muted.TLabel').pack(anchor='w')
         ttk.Combobox(sidebar, textvariable=self.field_order, values=['Авто', 'Верхнее первое (TFF)', 'Нижнее первое (BFF)'], state='readonly').pack(fill='x', pady=(3, 5))
-        ttk.Checkbutton(sidebar, text='ИИ увеличение 2× · Real-ESRGAN', variable=self.upscale).pack(anchor='w')
+        ttk.Checkbutton(sidebar, text='ИИ увеличение 2× · RealESRNet', variable=self.upscale).pack(anchor='w')
         ttk.Button(sidebar, text='Папка модели…', command=self.choose_model).pack(anchor='w', pady=(8, 0))
         ttk.Label(sidebar, textvariable=self.model_dir, style='Muted.TLabel', wraplength=250).pack(anchor='w', pady=(3, 0))
         ttk.Checkbutton(sidebar, text='NVIDIA GPU · быстрый экспорт', variable=self.nvidia).pack(anchor='w', pady=(10, 0))

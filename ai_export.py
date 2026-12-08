@@ -56,6 +56,10 @@ def export_ai(source, output, start, end, filters, ffmpeg, ffprobe, model_dir, o
     model = model_dir / 'realesrgan-ncnn-vulkan.exe'
     if not model.is_file():
         raise RuntimeError(f'Модель Real-ESRGAN не найдена: {model}')
+    for extension in ('bin', 'param'):
+        weight = model_dir / 'models' / f'realesrnet-x4plus.{extension}'
+        if not weight.is_file():
+            raise RuntimeError(f'Не найден файл модели: {weight}')
     probe = subprocess.run([ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=r_frame_rate', '-of', 'default=noprint_wrappers=1:nokey=1', source], capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
     source_fps = eval_fraction(probe.stdout.strip() or '25')
     output_fps = source_fps * (2 if 'bwdif=mode=send_field' in filters else 1)
@@ -88,7 +92,7 @@ def export_ai(source, output, start, end, filters, ffmpeg, ffprobe, model_dir, o
                 raise RuntimeError('Не удалось извлечь кадры')
             report(0.3, f'извлечено {count} кадров')
             on_status(f'Часть {index+1}/{chunks}: ИИ обработка')
-            stage([str(model), '-i', str(raw), '-o', str(scaled), '-n', 'realesr-animevideov3', '-s', '2', '-f', 'png'], on_process, str(model_dir), watch=lambda: report(0.3+0.55*min(1, len(list(scaled.iterdir()))/count), f'ИИ {len(list(scaled.iterdir()))} / {count} кадров'))
+            stage([str(model), '-i', str(raw), '-o', str(scaled), '-n', 'realesrnet-x4plus', '-s', '2', '-f', 'png'], on_process, str(model_dir), watch=lambda: report(0.3+0.55*min(1, len(list(scaled.iterdir()))/count), f'ИИ {len(list(scaled.iterdir()))} / {count} кадров'))
             report(0.85, f'ИИ обработал {count} кадров')
             codec = ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '18', '-b:v', '0'] if nvidia else ['-c:v', 'libx264', '-preset', 'fast', '-crf', '18']
             on_status(f'Часть {index+1}/{chunks}: сборка MP4')
