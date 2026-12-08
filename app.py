@@ -2,11 +2,17 @@ import json
 import shutil
 import subprocess
 import threading
+from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 
 PRESETS = {'Исходный размер': None, 'Вертикально 9:16': (1080, 1920), 'Квадрат 1:1': (1080, 1080), 'Горизонтально 16:9': (1920, 1080), 'Reels 4:5': (1080, 1350)}
+
+
+def executable(name):
+    local = Path(__file__).resolve().parent / 'fmpeg' / 'bin' / (name + '.exe')
+    return str(local) if local.is_file() else shutil.which(name)
 
 
 class App(tk.Tk):
@@ -41,8 +47,8 @@ class App(tk.Tk):
         path = filedialog.askopenfilename(filetypes=[('Видео', '*.mp4 *.mov *.mkv *.avi *.ts *.m2ts'), ('Все файлы', '*.*')])
         if path:
             self.source.set(path)
-            if shutil.which('ffprobe'):
-                result = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'json', path], capture_output=True, text=True)
+            if executable('ffprobe'):
+                result = subprocess.run([executable('ffprobe'), '-v', 'error', '-show_entries', 'format=duration', '-of', 'json', path], capture_output=True, text=True)
                 if result.returncode == 0:
                     seconds = int(float(json.loads(result.stdout)['format']['duration']))
                     self.end.set(f'{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}')
@@ -70,12 +76,12 @@ class App(tk.Tk):
         return ','.join(chain)
 
     def command(self, output):
-        if not self.source.get() or not shutil.which('ffmpeg'):
-            raise ValueError('Выберите видео и установите FFmpeg в PATH')
+        if not self.source.get() or not executable('ffmpeg'):
+            raise ValueError('Выберите видео и добавьте FFmpeg в fmpeg/bin')
         start, end = self.seconds(self.start.get()), self.seconds(self.end.get())
         if end <= start:
             raise ValueError('Конец должен быть позже начала')
-        cmd = ['ffmpeg', '-hide_banner', '-y', '-ss', str(start), '-i', self.source.get(), '-t', str(end-start)]
+        cmd = [executable('ffmpeg'), '-hide_banner', '-y', '-ss', str(start), '-i', self.source.get(), '-t', str(end-start)]
         if self.filters():
             cmd += ['-vf', self.filters()]
         cmd += ['-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', output]
@@ -84,7 +90,7 @@ class App(tk.Tk):
     def preview(self):
         if not self.source.get():
             return
-        player = shutil.which('ffplay')
+        player = executable('ffplay')
         if not player:
             messagebox.showerror('Ошибка', 'Для предпросмотра нужен ffplay в PATH')
             return
@@ -108,10 +114,12 @@ class App(tk.Tk):
             return
         self.status.set('Экспорт…')
         def run():
-            self.process = subprocess.run(cmd, capture_output=True, text=True)
-            error = self.process.stderr[-1500:]
-            self.after(0, lambda: self.status.set('Готово: ' + output if self.process.returncode == 0 else 'Ошибка экспорта'))
-            if self.process.returncode:
+            self.process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            _, stderr = self.process.communicate()
+            returncode = self.process.returncode
+            error = stderr[-1500:]
+            self.after(0, lambda: self.status.set('Готово: ' + output if returncode == 0 else 'Ошибка экспорта'))
+            if returncode:
                 self.after(0, lambda: messagebox.showerror('FFmpeg', error))
         threading.Thread(target=run, daemon=True).start()
 
