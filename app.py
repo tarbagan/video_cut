@@ -3,6 +3,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -41,6 +42,9 @@ class App(tk.Tk):
         self.process = None
         self.frame_image = None
         self.preview_token = 0
+        self.playing = False
+        self.drag_marker = None
+        self.play_process = None
         style = ttk.Style(self)
         style.theme_use('clam')
         style.configure('TFrame', background=BG)
@@ -76,9 +80,16 @@ class App(tk.Tk):
         controls.pack(fill='x', pady=(14, 0))
         ttk.Button(controls, text='◀  −1 кадр', command=lambda: self.step(-1)).pack(side='left')
         ttk.Button(controls, text='+1 кадр  ▶', command=lambda: self.step(1)).pack(side='left', padx=8)
-        ttk.Button(controls, text='▶  Смотреть фрагмент', command=self.preview).pack(side='right')
+        self.play_button = ttk.Button(controls, text='▶  Воспроизвести', command=self.preview)
+        self.play_button.pack(side='right')
         self.slider = ttk.Scale(left, from_=0, to=1, variable=self.position, command=self.scrub)
-        self.slider.pack(fill='x', pady=(18, 0))
+        self.slider.pack(fill='x', pady=(10, 0))
+        self.timeline = tk.Canvas(left, height=32, bg=BG, highlightthickness=0, cursor='hand2')
+        self.timeline.pack(fill='x', pady=(4, 0))
+        self.timeline.bind('<Configure>', lambda _event: self.draw_timeline())
+        self.timeline.bind('<Button-1>', self.timeline_down)
+        self.timeline.bind('<B1-Motion>', self.timeline_drag)
+        self.timeline.bind('<ButtonRelease-1>', lambda _event: setattr(self, 'drag_marker', None))
         marks = ttk.Frame(left)
         marks.pack(fill='x', pady=8)
         self.now_label = ttk.Label(marks, text='00:00:00', style='Muted.TLabel')
@@ -128,6 +139,7 @@ class App(tk.Tk):
         self.slider.configure(to=self.duration)
         self.total_label.configure(text=stamp(self.duration))
         self.position.set(0)
+        self.draw_timeline()
         self.show_frame(0)
         self.status.set('Видео готово')
 
@@ -141,7 +153,10 @@ class App(tk.Tk):
         return h*3600 + m*60 + s
 
     def scrub(self, value):
+        if self.playing:
+            self.stop_playback()
         self.now_label.configure(text=stamp(float(value)))
+        self.draw_timeline()
         self.preview_token += 1
         token = self.preview_token
         self.after(180, lambda: self.show_frame(float(value)) if token == self.preview_token else None)
@@ -153,7 +168,7 @@ class App(tk.Tk):
         path = self.source.get()
         def load():
             cmd = [executable('ffmpeg'), '-v', 'error', '-ss', str(position), '-i', path, '-frames:v', '1', '-vf', 'scale=960:540:force_original_aspect_ratio=decrease', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-']
-            result = subprocess.run(cmd, capture_output=True)
+            result = subprocess.run(cmd, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
             if result.returncode == 0 and result.stdout:
                 try:
                     image = Image.open(io.BytesIO(result.stdout)).copy()
@@ -175,6 +190,51 @@ class App(tk.Tk):
 
     def mark(self, variable):
         variable.set(stamp(self.position.get()))
+        self.draw_timeline()
+
+    def marker_x(self, seconds):
+        return 12 + (self.timeline.winfo_width()-24) * seconds / max(self.duration, 1)
+
+    def draw_timeline(self):
+        if not hasattr(self, 'timeline'):
+            return
+        c = self.timeline
+        c.delete('all')
+        width = c.winfo_width()
+        c.create_line(12, 16, width-12, 16, fill='#354155', width=8)
+        if not self.duration:
+            return
+        try:
+            a, b = self.seconds(self.start.get()), self.seconds(self.end.get())
+        except ValueError:
+            return
+        x1, x2 = self.marker_x(a), self.marker_x(b)
+        c.create_line(x1, 16, x2, 16, fill=ACCENT, width=8)
+        for x, color, label in [(x1, '#5de0a6', 'A'), (x2, '#ffb86b', 'B')]:
+            c.create_polygon(x-8, 2, x+8, 2, x+8, 30, x-8, 30, fill=color)
+            c.create_text(x, 16, text=label, fill='#10151d', font=('Segoe UI Semibold', 10))
+
+    def timeline_down(self, event):
+        if not self.duration:
+            return
+        a = self.marker_x(self.seconds(self.start.get()))
+        b = self.marker_x(self.seconds(self.end.get()))
+        nearest = 'start' if abs(event.x-a) <= abs(event.x-b) else 'end'
+        self.drag_marker = nearest if min(abs(event.x-a), abs(event.x-b)) < 22 else 'seek'
+        self.timeline_drag(event)
+
+    def timeline_drag(self, event):
+        if not self.duration or not self.drag_marker:
+            return
+        value = max(0, min(self.duration, (event.x-12) / max(self.timeline.winfo_width()-24, 1) * self.duration))
+        if self.drag_marker == 'seek':
+            self.position.set(value)
+            self.scrub(value)
+        elif self.drag_marker == 'start':
+            self.start.set(stamp(min(value, self.seconds(self.end.get())-1)))
+        else:
+            self.end.set(stamp(max(value, self.seconds(self.start.get())+1)))
+        self.draw_timeline()
 
     def filters(self):
         chain = []
@@ -202,16 +262,48 @@ class App(tk.Tk):
     def preview(self):
         try:
             self.command('preview.mp4')
-            player = executable('ffplay')
-            if not player:
-                raise ValueError('Не найден ffplay')
-            duration = min(15, self.seconds(self.end.get())-self.seconds(self.start.get()))
-            cmd = [player, '-autoexit', '-ss', str(self.seconds(self.start.get())), '-t', str(duration), '-i', self.source.get()]
-            if self.filters():
-                cmd += ['-vf', self.filters()]
-            subprocess.Popen(cmd)
+            if self.playing:
+                self.stop_playback()
+                return
+            self.playing = True
+            self.play_button.configure(text='■  Остановить')
+            threading.Thread(target=self.play_stream, daemon=True).start()
         except ValueError as exc:
             messagebox.showerror('Предпросмотр', str(exc))
+
+    def stop_playback(self):
+        self.playing = False
+        self.play_button.configure(text='▶  Воспроизвести')
+        if self.play_process and self.play_process.poll() is None:
+            self.play_process.terminate()
+
+    def play_stream(self):
+        start = max(self.position.get(), self.seconds(self.start.get()))
+        end = self.seconds(self.end.get())
+        cmd = [executable('ffmpeg'), '-v', 'error', '-ss', str(start), '-i', self.source.get(), '-t', str(end-start), '-vf', 'fps=15,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
+        self.play_process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        frame_size = 640*360*3
+        index = 0
+        began = time.monotonic()
+        while self.playing:
+            data = self.play_process.stdout.read(frame_size)
+            if len(data) != frame_size:
+                break
+            target = began + index/15
+            if target > time.monotonic():
+                time.sleep(target-time.monotonic())
+            image = Image.frombytes('RGB', (640, 360), data)
+            position = start + index/15
+            self.after(0, lambda frame=image, pos=position: self.play_frame(frame, pos))
+            index += 1
+        self.after(0, self.stop_playback)
+
+    def play_frame(self, image, position):
+        if self.playing:
+            self.paint(image)
+            self.position.set(position)
+            self.now_label.configure(text=stamp(position))
+            self.draw_timeline()
 
     def export(self):
         if not self.source.get():
