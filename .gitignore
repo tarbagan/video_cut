@@ -2,6 +2,7 @@ __pycache__/
 fmpeg/
 build/
 dist/
+dist_new/
 *.spec
 build-log.txt
 realesrgan/
