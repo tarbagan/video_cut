@@ -19,4 +19,7 @@ tiny-test.mp4
 ai-long-test.mp4
 realesrgan-old.zip
 realesrgan-old2.zip
+speed-input/
+speed-net/
+speed-general/
 deint-test.mp4
