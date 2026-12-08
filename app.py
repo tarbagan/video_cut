@@ -21,8 +21,10 @@ def executable(name):
     return str(local) if local.is_file() else shutil.which(name)
 
 def stamp(seconds):
-    seconds = max(0, int(seconds))
-    return f'{seconds//3600:02}:{seconds//60%60:02}:{seconds%60:02}'
+    seconds = max(0, float(seconds))
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f'{int(h):02}:{int(m):02}:{s:06.3f}'
 
 class App(tk.Tk):
     def __init__(self):
@@ -36,6 +38,7 @@ class App(tk.Tk):
         self.end = tk.StringVar(value='00:00:10')
         self.preset = tk.StringVar(value='Оригинал')
         self.deinterlace = tk.BooleanVar(value=True)
+        self.field_order = tk.StringVar(value='Авто')
         self.upscale = tk.BooleanVar()
         self.nvidia = tk.BooleanVar(value=True)
         self.settings_file = Path(os.environ.get('APPDATA', str(Path.home()))) / 'DubCut' / 'settings.json'
@@ -51,6 +54,9 @@ class App(tk.Tk):
         self.info = tk.StringVar(value='Нет открытого файла')
         self.position = tk.DoubleVar()
         self.duration = 0
+        self.fps = 25.0
+        self.zoom = tk.DoubleVar(value=1)
+        self.clips = []
         self.process = None
         self.frame_image = None
         self.preview_token = 0
@@ -95,6 +101,9 @@ class App(tk.Tk):
         ttk.Button(controls, text='+1 кадр  ▶', command=lambda: self.step(1)).pack(side='left', padx=8)
         self.play_button = ttk.Button(controls, text='▶  Воспроизвести', command=self.preview)
         self.play_button.pack(side='right')
+        ttk.Button(controls, text='▶ от A', command=lambda: self.seek_marker(self.start, True)).pack(side='right', padx=6)
+        ttk.Button(controls, text='К A', command=lambda: self.seek_marker(self.start)).pack(side='right')
+        ttk.Button(controls, text='К B', command=lambda: self.seek_marker(self.end)).pack(side='right', padx=6)
         self.slider = ttk.Scale(left, from_=0, to=1, variable=self.position, command=self.scrub)
         self.slider.pack(fill='x', pady=(10, 0))
         self.timeline = tk.Canvas(left, height=32, bg=BG, highlightthickness=0, cursor='hand2')
@@ -103,6 +112,12 @@ class App(tk.Tk):
         self.timeline.bind('<Button-1>', self.timeline_down)
         self.timeline.bind('<B1-Motion>', self.timeline_drag)
         self.timeline.bind('<ButtonRelease-1>', lambda _event: setattr(self, 'drag_marker', None))
+        zoom_row = ttk.Frame(left)
+        zoom_row.pack(fill='x')
+        ttk.Label(zoom_row, text='Масштаб шкалы', style='Muted.TLabel').pack(side='left')
+        ttk.Scale(zoom_row, from_=1, to=100, variable=self.zoom, command=lambda _value: self.draw_timeline()).pack(side='left', fill='x', expand=True, padx=10)
+        ttk.Button(zoom_row, text='− 1 кадр', command=lambda: self.step(-1)).pack(side='left')
+        ttk.Button(zoom_row, text='+ 1 кадр', command=lambda: self.step(1)).pack(side='left')
         marks = ttk.Frame(left)
         marks.pack(fill='x', pady=8)
         self.now_label = ttk.Label(marks, text='00:00:00', style='Muted.TLabel')
@@ -119,9 +134,20 @@ class App(tk.Tk):
         row.pack(fill='x', pady=(8, 24))
         ttk.Button(row, text='Начало ← кадр', command=lambda: self.mark(self.start)).pack(side='left')
         ttk.Button(row, text='Конец ← кадр', command=lambda: self.mark(self.end)).pack(side='right')
+        ttk.Button(sidebar, text='Добавить фрагмент в монтаж', command=self.add_clip).pack(fill='x', pady=(0, 7))
+        self.clip_list = tk.Listbox(sidebar, height=5, bg=PANEL, fg=INK, selectbackground=ACCENT, selectforeground=BG, borderwidth=0, font=('Segoe UI', 10))
+        self.clip_list.pack(fill='x')
+        self.clip_list.bind('<<ListboxSelect>>', self.select_clip)
+        clips_row = ttk.Frame(sidebar)
+        clips_row.pack(fill='x', pady=(5, 14))
+        ttk.Button(clips_row, text='Удалить', command=self.remove_clip).pack(side='left')
+        ttk.Button(clips_row, text='↑', command=lambda: self.move_clip(-1)).pack(side='right')
+        ttk.Button(clips_row, text='↓', command=lambda: self.move_clip(1)).pack(side='right')
         ttk.Label(sidebar, text='ФОРМАТ КАДРА', style='Title.TLabel').pack(anchor='w', pady=(0, 12))
         ttk.Combobox(sidebar, textvariable=self.preset, values=list(PRESETS), state='readonly').pack(fill='x')
         ttk.Checkbutton(sidebar, text='Деинтерлейс BWDIF', variable=self.deinterlace).pack(anchor='w', pady=(20, 4))
+        ttk.Label(sidebar, text='Порядок полей', style='Muted.TLabel').pack(anchor='w')
+        ttk.Combobox(sidebar, textvariable=self.field_order, values=['Авто', 'Верхнее первое (TFF)', 'Нижнее первое (BFF)'], state='readonly').pack(fill='x', pady=(3, 5))
         ttk.Checkbutton(sidebar, text='ИИ увеличение 2× · Real-ESRGAN', variable=self.upscale).pack(anchor='w')
         ttk.Button(sidebar, text='Папка модели…', command=self.choose_model).pack(anchor='w', pady=(8, 0))
         ttk.Label(sidebar, textvariable=self.model_dir, style='Muted.TLabel', wraplength=250).pack(anchor='w', pady=(3, 0))
@@ -130,8 +156,10 @@ class App(tk.Tk):
         footer = ttk.Frame(self)
         footer.pack(fill='x', padx=24, pady=20)
         ttk.Label(footer, textvariable=self.status, style='Muted.TLabel').pack(side='left')
+        self.progress = ttk.Progressbar(footer, length=190, mode='determinate')
+        self.progress.pack(side='left', padx=16)
         ttk.Button(footer, text='Отменить экспорт', command=self.cancel).pack(side='right', padx=(8, 0))
-        ttk.Button(footer, text='Сохранить фрагмент', style='Accent.TButton', command=self.export).pack(side='right')
+        ttk.Button(footer, text='Экспорт / склейка', style='Accent.TButton', command=self.export).pack(side='right')
 
     def open_video(self):
         path = filedialog.askopenfilename(filetypes=[('Видео', '*.mp4 *.mov *.mkv *.avi *.ts *.m2ts *.mpg *.mpeg'), ('Все файлы', '*.*')])
@@ -149,9 +177,16 @@ class App(tk.Tk):
         data = json.loads(result.stdout)
         self.duration = float(data['format']['duration'])
         video = next((s for s in data['streams'] if 'width' in s), {})
+        try:
+            num, den = video.get('r_frame_rate', '25/1').split('/')
+            self.fps = float(num) / float(den)
+        except (ValueError, ZeroDivisionError):
+            self.fps = 25.0
         self.info.set(f'{Path(path).name}    ·    {video.get("width", "?")}×{video.get("height", "?")}    ·    {stamp(self.duration)}')
         self.start.set('00:00:00')
         self.end.set(stamp(self.duration))
+        self.clips.clear()
+        self.refresh_clips()
         self.slider.configure(to=self.duration)
         self.total_label.configure(text=stamp(self.duration))
         self.position.set(0)
@@ -195,7 +230,8 @@ class App(tk.Tk):
         token = self.preview_token
         path = self.source.get()
         def load():
-            cmd = [executable('ffmpeg'), '-v', 'error', '-ss', str(position), '-i', path, '-frames:v', '1', '-vf', 'scale=960:540:force_original_aspect_ratio=decrease', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-']
+            preview_filters = (self.deinterlace_filter() + ',' if self.deinterlace.get() else '') + 'scale=960:540:force_original_aspect_ratio=decrease'
+            cmd = [executable('ffmpeg'), '-v', 'error', '-ss', str(position), '-i', path, '-frames:v', '1', '-vf', preview_filters, '-f', 'image2pipe', '-vcodec', 'mjpeg', '-']
             result = subprocess.run(cmd, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
             if result.returncode == 0 and result.stdout:
                 try:
@@ -213,15 +249,66 @@ class App(tk.Tk):
         self.canvas.create_image(width//2, height//2, image=self.frame_image)
 
     def step(self, direction):
-        self.position.set(max(0, min(self.duration, self.position.get() + direction/25)))
+        self.position.set(max(0, min(self.duration, self.position.get() + direction/self.fps)))
         self.scrub(self.position.get())
 
     def mark(self, variable):
         variable.set(stamp(self.position.get()))
         self.draw_timeline()
 
+    def seek_marker(self, variable, play=False):
+        try:
+            value = self.seconds(variable.get())
+            self.position.set(value)
+            self.scrub(value)
+            if play:
+                self.preview()
+        except ValueError as exc:
+            messagebox.showerror('Маркер', str(exc))
+
+    def add_clip(self):
+        try:
+            a, b = self.seconds(self.start.get()), self.seconds(self.end.get())
+            if a < 0 or b > self.duration + 0.001 or b-a < 1/self.fps:
+                raise ValueError('Проверьте границы фрагмента')
+            self.clips.append((a, b))
+            self.refresh_clips()
+            self.clip_list.selection_set(len(self.clips)-1)
+        except ValueError as exc:
+            messagebox.showerror('Фрагмент', str(exc))
+
+    def refresh_clips(self):
+        self.clip_list.delete(0, tk.END)
+        for i, (a, b) in enumerate(self.clips, 1):
+            self.clip_list.insert(tk.END, f'{i:02}   {stamp(a)} → {stamp(b)}   ({stamp(b-a)})')
+
+    def select_clip(self, _event):
+        selected = self.clip_list.curselection()
+        if selected:
+            a, b = self.clips[selected[0]]
+            self.start.set(stamp(a)); self.end.set(stamp(b))
+            self.seek_marker(self.start)
+
+    def remove_clip(self):
+        selected = self.clip_list.curselection()
+        if selected:
+            self.clips.pop(selected[0]); self.refresh_clips()
+
+    def move_clip(self, direction):
+        selected = self.clip_list.curselection()
+        if selected and 0 <= selected[0]+direction < len(self.clips):
+            i = selected[0]
+            self.clips[i], self.clips[i+direction] = self.clips[i+direction], self.clips[i]
+            self.refresh_clips(); self.clip_list.selection_set(i+direction)
+
     def marker_x(self, seconds):
-        return 12 + (self.timeline.winfo_width()-24) * seconds / max(self.duration, 1)
+        left, span = self.visible_range()
+        return 12 + (self.timeline.winfo_width()-24) * (seconds-left) / max(span, 0.001)
+
+    def visible_range(self):
+        span = max(self.duration / self.zoom.get(), 1 / self.fps)
+        left = max(0, min(self.position.get()-span/2, self.duration-span))
+        return left, span
 
     def draw_timeline(self):
         if not hasattr(self, 'timeline'):
@@ -232,6 +319,9 @@ class App(tk.Tk):
         c.create_line(12, 16, width-12, 16, fill='#354155', width=8)
         if not self.duration:
             return
+        left, span = self.visible_range()
+        c.create_text(12, 31, text=stamp(left), fill=MUTED, anchor='sw', font=('Segoe UI', 8))
+        c.create_text(width-12, 31, text=stamp(left+span), fill=MUTED, anchor='se', font=('Segoe UI', 8))
         try:
             a, b = self.seconds(self.start.get()), self.seconds(self.end.get())
         except ValueError:
@@ -239,8 +329,9 @@ class App(tk.Tk):
         x1, x2 = self.marker_x(a), self.marker_x(b)
         c.create_line(x1, 16, x2, 16, fill=ACCENT, width=8)
         for x, color, label in [(x1, '#5de0a6', 'A'), (x2, '#ffb86b', 'B')]:
-            c.create_polygon(x-8, 2, x+8, 2, x+8, 30, x-8, 30, fill=color)
-            c.create_text(x, 16, text=label, fill='#10151d', font=('Segoe UI Semibold', 10))
+            if 0 <= x <= width:
+                c.create_polygon(x-8, 2, x+8, 2, x+8, 29, x-8, 29, fill=color)
+                c.create_text(x, 15, text=label, fill='#10151d', font=('Segoe UI Semibold', 10))
 
     def timeline_down(self, event):
         if not self.duration:
@@ -254,38 +345,44 @@ class App(tk.Tk):
     def timeline_drag(self, event):
         if not self.duration or not self.drag_marker:
             return
-        value = max(0, min(self.duration, (event.x-12) / max(self.timeline.winfo_width()-24, 1) * self.duration))
+        left, span = self.visible_range()
+        value = max(0, min(self.duration, left + (event.x-12) / max(self.timeline.winfo_width()-24, 1) * span))
+        value = round(value * self.fps) / self.fps
         if self.drag_marker == 'seek':
             self.position.set(value)
             self.scrub(value)
         elif self.drag_marker == 'start':
-            self.start.set(stamp(min(value, self.seconds(self.end.get())-1)))
+            self.start.set(stamp(min(value, self.seconds(self.end.get())-1/self.fps)))
         else:
-            self.end.set(stamp(max(value, self.seconds(self.start.get())+1)))
+            self.end.set(stamp(max(value, self.seconds(self.start.get())+1/self.fps)))
         self.draw_timeline()
 
     def filters(self):
         chain = []
         if self.deinterlace.get():
-            chain.append('bwdif=mode=send_frame:parity=auto:deint=all')
+            chain.append(self.deinterlace_filter())
         size = PRESETS[self.preset.get()]
         if size:
             w, h = size
             chain += [f'scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos', f'crop={w}:{h}']
         return ','.join(chain)
 
-    def command(self, output):
+    def deinterlace_filter(self):
+        parity = {'Авто': 'auto', 'Верхнее первое (TFF)': 'tff', 'Нижнее первое (BFF)': 'bff'}[self.field_order.get()]
+        return f'bwdif=mode=send_field:parity={parity}:deint=all'
+
+    def command(self, output, interval=None):
         if not self.source.get() or not executable('ffmpeg'):
             raise ValueError('Откройте видео и проверьте FFmpeg')
-        start, end = self.seconds(self.start.get()), self.seconds(self.end.get())
+        start, end = interval or (self.seconds(self.start.get()), self.seconds(self.end.get()))
         if end <= start or end > self.duration + 1:
             raise ValueError('Проверьте начало и конец фрагмента')
-        cuda_path = self.nvidia.get() and PRESETS[self.preset.get()] is None
+        cuda_path = self.nvidia.get() and PRESETS[self.preset.get()] is None and not self.deinterlace.get()
         cmd = [executable('ffmpeg'), '-hide_banner', '-y', '-ss', str(start)]
         if cuda_path:
             cmd += ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
         cmd += ['-i', self.source.get(), '-t', str(end-start)]
-        video_filter = 'yadif_cuda=mode=0:parity=-1:deint=0' if cuda_path and self.deinterlace.get() else self.filters() if not cuda_path else ''
+        video_filter = self.filters() if not cuda_path else ''
         if video_filter:
             cmd += ['-vf', video_filter]
         codec = ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '18', '-b:v', '0'] if self.nvidia.get() else ['-c:v', 'libx264', '-preset', 'fast', '-crf', '18']
@@ -315,7 +412,8 @@ class App(tk.Tk):
     def play_stream(self):
         start = max(self.position.get(), self.seconds(self.start.get()))
         end = self.seconds(self.end.get())
-        cmd = [executable('ffmpeg'), '-v', 'error', '-ss', str(start), '-i', self.source.get(), '-t', str(end-start), '-vf', 'fps=15,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
+        preview_filters = (self.deinterlace_filter() + ',' if self.deinterlace.get() else '') + 'fps=15,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2'
+        cmd = [executable('ffmpeg'), '-v', 'error', '-ss', str(start), '-i', self.source.get(), '-t', str(end-start), '-vf', preview_filters, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
         self.play_process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
         player = executable('ffplay')
         if player:
@@ -352,33 +450,31 @@ class App(tk.Tk):
         if not output:
             return
         try:
-            cmd = self.command(output)
+            intervals = list(self.clips) if self.clips else [(self.seconds(self.start.get()), self.seconds(self.end.get()))]
+            for interval in intervals:
+                self.command(output, interval)
         except ValueError as exc:
             messagebox.showerror('Экспорт', str(exc))
             return
         self.status.set('Экспорт выполняется…')
+        self.progress['value'] = 0
         def run():
-            if self.upscale.get():
-                try:
-                    from ai_export import export_ai
-                    base = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
-                    bundled = Path(getattr(sys, '_MEIPASS', base)) / 'realesrgan'
-                    custom = Path(self.model_dir.get()) if self.model_dir.get() else None
-                    model_dir = custom if custom and (custom / 'realesrgan-ncnn-vulkan.exe').is_file() else bundled if (bundled / 'realesrgan-ncnn-vulkan.exe').is_file() else base / 'realesrgan'
-                    export_ai(self.source.get(), output, self.seconds(self.start.get()), self.seconds(self.end.get()), self.filters(), executable('ffmpeg'), executable('ffprobe'), model_dir, lambda p: setattr(self, 'process', p), lambda status: self.after(0, lambda: self.status.set(status)), self.nvidia.get())
-                    self.after(0, lambda: self.status.set('Готово: ' + output))
-                except Exception as exc:
-                    error = str(exc)
-                    self.after(0, lambda: messagebox.showerror('ИИ экспорт', error))
-                    self.after(0, lambda: self.status.set('Ошибка ИИ экспорта'))
-                return
-            self.process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
-            _, stderr = self.process.communicate()
-            code = self.process.returncode
-            self.after(0, lambda: self.status.set('Готово: ' + output if code == 0 else 'Экспорт остановлен или завершился с ошибкой'))
-            if code and code != -15:
-                self.after(0, lambda: messagebox.showerror('FFmpeg', stderr[-1500:]))
+            try:
+                from export_jobs import export_segments
+                base = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
+                bundled = Path(getattr(sys, '_MEIPASS', base)) / 'realesrgan'
+                custom = Path(self.model_dir.get()) if self.model_dir.get() else None
+                model_dir = custom if custom and (custom / 'realesrgan-ncnn-vulkan.exe').is_file() else bundled if (bundled / 'realesrgan-ncnn-vulkan.exe').is_file() else base / 'realesrgan'
+                export_segments(intervals, output, lambda path, interval: self.command(path, interval), self.upscale.get(), self.source.get(), self.filters(), executable('ffmpeg'), executable('ffprobe'), model_dir, self.nvidia.get(), lambda process: setattr(self, 'process', process), self.report_progress)
+                self.report_progress(100, 'Готово: ' + output)
+            except Exception as exc:
+                error = str(exc)
+                self.after(0, lambda: messagebox.showerror('Экспорт', error))
+                self.report_progress(0, 'Экспорт остановлен или завершился с ошибкой')
         threading.Thread(target=run, daemon=True).start()
+
+    def report_progress(self, percent, label):
+        self.after(0, lambda: (self.progress.configure(value=percent), self.status.set(label)))
 
     def cancel(self):
         if self.process and self.process.poll() is None:

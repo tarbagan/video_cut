@@ -3,6 +3,7 @@ fmpeg/
 build/
 dist/
 dist_new/
+dist_stage/
 *.spec
 build-log.txt
 realesrgan/
@@ -10,3 +11,8 @@ realesrgan.zip
 ai-test.mp4
 nvenc-test.mp4
 gpu-test.mp4
+joined-test.mp4
+ai-joined-test.mp4
+interlace-test.mp4
+interlace-test.mkv
+deint-test.mp4
