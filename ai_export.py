@@ -11,7 +11,7 @@ def stage(command, on_process, cwd=None):
         raise RuntimeError(error.decode(errors='replace')[-1200:] or f'Код ошибки {process.returncode}')
 
 
-def export_ai(source, output, start, end, filters, ffmpeg, ffprobe, model_dir, on_process, on_status):
+def export_ai(source, output, start, end, filters, ffmpeg, ffprobe, model_dir, on_process, on_status, nvidia=True):
     model = model_dir / 'realesrgan-ncnn-vulkan.exe'
     if not model.is_file():
         raise RuntimeError('Модель Real-ESRGAN не найдена рядом с программой')
@@ -30,4 +30,5 @@ def export_ai(source, output, start, end, filters, ffmpeg, ffprobe, model_dir, o
         on_status('ИИ улучшает кадры…')
         stage([str(model), '-i', str(raw), '-o', str(scaled), '-n', 'realesr-animevideov3', '-s', '2', '-f', 'png'], on_process, str(model_dir))
         on_status('Сборка MP4…')
-        stage([ffmpeg, '-v', 'error', '-y', '-framerate', fps, '-i', str(scaled / '%08d.png'), '-ss', str(start), '-t', str(end-start), '-i', source, '-map', '0:v:0', '-map', '1:a:0?', '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-shortest', output], on_process)
+        codec = ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '18', '-b:v', '0'] if nvidia else ['-c:v', 'libx264', '-preset', 'fast', '-crf', '18']
+        stage([ffmpeg, '-v', 'error', '-y', '-framerate', fps, '-i', str(scaled / '%08d.png'), '-ss', str(start), '-t', str(end-start), '-i', source, '-map', '0:v:0', '-map', '1:a:0?'] + codec + ['-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-shortest', output], on_process)

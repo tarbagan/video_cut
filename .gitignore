@@ -7,3 +7,5 @@ build-log.txt
 realesrgan/
 realesrgan.zip
 ai-test.mp4
+nvenc-test.mp4
+gpu-test.mp4

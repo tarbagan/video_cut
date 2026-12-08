@@ -36,6 +36,7 @@ class App(tk.Tk):
         self.preset = tk.StringVar(value='Оригинал')
         self.deinterlace = tk.BooleanVar(value=True)
         self.upscale = tk.BooleanVar()
+        self.nvidia = tk.BooleanVar(value=True)
         self.status = tk.StringVar(value='Откройте видео, чтобы начать')
         self.info = tk.StringVar(value='Нет открытого файла')
         self.position = tk.DoubleVar()
@@ -112,7 +113,8 @@ class App(tk.Tk):
         ttk.Combobox(sidebar, textvariable=self.preset, values=list(PRESETS), state='readonly').pack(fill='x')
         ttk.Checkbutton(sidebar, text='Деинтерлейс BWDIF', variable=self.deinterlace).pack(anchor='w', pady=(20, 4))
         ttk.Checkbutton(sidebar, text='ИИ увеличение 2× · Real-ESRGAN', variable=self.upscale).pack(anchor='w')
-        ttk.Label(sidebar, text='Кодек H.264 · качество CRF 18 · MP4', style='Muted.TLabel').pack(anchor='w', pady=(20, 0))
+        ttk.Checkbutton(sidebar, text='NVIDIA GPU · быстрый экспорт', variable=self.nvidia).pack(anchor='w', pady=(10, 0))
+        ttk.Label(sidebar, text='H.264 · MP4 · NVENC или x264', style='Muted.TLabel').pack(anchor='w', pady=(20, 0))
         footer = ttk.Frame(self)
         footer.pack(fill='x', padx=24, pady=20)
         ttk.Label(footer, textvariable=self.status, style='Muted.TLabel').pack(side='left')
@@ -254,10 +256,17 @@ class App(tk.Tk):
         start, end = self.seconds(self.start.get()), self.seconds(self.end.get())
         if end <= start or end > self.duration + 1:
             raise ValueError('Проверьте начало и конец фрагмента')
-        cmd = [executable('ffmpeg'), '-hide_banner', '-y', '-ss', str(start), '-i', self.source.get(), '-t', str(end-start)]
-        if self.filters():
-            cmd += ['-vf', self.filters()]
-        return cmd + ['-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', output]
+        cuda_path = self.nvidia.get() and PRESETS[self.preset.get()] is None
+        cmd = [executable('ffmpeg'), '-hide_banner', '-y', '-ss', str(start)]
+        if cuda_path:
+            cmd += ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
+        cmd += ['-i', self.source.get(), '-t', str(end-start)]
+        video_filter = 'yadif_cuda=mode=0:parity=-1:deint=0' if cuda_path and self.deinterlace.get() else self.filters() if not cuda_path else ''
+        if video_filter:
+            cmd += ['-vf', video_filter]
+        codec = ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '18', '-b:v', '0'] if self.nvidia.get() else ['-c:v', 'libx264', '-preset', 'fast', '-crf', '18']
+        pixel_format = [] if cuda_path else ['-pix_fmt', 'yuv420p']
+        return cmd + codec + pixel_format + ['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', output]
 
     def preview(self):
         try:
@@ -329,7 +338,7 @@ class App(tk.Tk):
                 try:
                     from ai_export import export_ai
                     base = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
-                    export_ai(self.source.get(), output, self.seconds(self.start.get()), self.seconds(self.end.get()), self.filters(), executable('ffmpeg'), executable('ffprobe'), base / 'realesrgan', lambda p: setattr(self, 'process', p), lambda status: self.after(0, lambda: self.status.set(status)))
+                    export_ai(self.source.get(), output, self.seconds(self.start.get()), self.seconds(self.end.get()), self.filters(), executable('ffmpeg'), executable('ffprobe'), base / 'realesrgan', lambda p: setattr(self, 'process', p), lambda status: self.after(0, lambda: self.status.set(status)), self.nvidia.get())
                     self.after(0, lambda: self.status.set('Готово: ' + output))
                 except Exception as exc:
                     error = str(exc)
