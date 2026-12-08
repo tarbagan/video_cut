@@ -70,7 +70,7 @@ def export_ai(source, output, start, end, filters, ffmpeg, ffprobe, model_dir, o
     with tempfile.TemporaryDirectory(prefix='dubcut_ai_', dir=temp_root(output)) as folder:
         folder = Path(folder)
         parts = []
-        chunk_seconds = 2.0
+        chunk_seconds = 1.0
         chunks = max(1, math.ceil(total / chunk_seconds))
         for index in range(chunks):
             offset = index*chunk_seconds
@@ -92,11 +92,11 @@ def export_ai(source, output, start, end, filters, ffmpeg, ffprobe, model_dir, o
                 raise RuntimeError('Не удалось извлечь кадры')
             report(0.3, f'извлечено {count} кадров')
             on_status(f'Часть {index+1}/{chunks}: ИИ обработка')
-            stage([str(model), '-i', str(raw), '-o', str(scaled), '-n', 'realesr-general-x4v3', '-s', '2', '-f', 'png'], on_process, str(model_dir), watch=lambda: report(0.3+0.55*min(1, len(list(scaled.iterdir()))/count), f'ИИ {len(list(scaled.iterdir()))} / {count} кадров'))
+            stage([str(model), '-i', str(raw), '-o', str(scaled), '-n', 'realesr-general-x4v3', '-s', '4', '-f', 'png'], on_process, str(model_dir), watch=lambda: report(0.3+0.55*min(1, len(list(scaled.iterdir()))/count), f'ИИ {len(list(scaled.iterdir()))} / {count} кадров'))
             report(0.85, f'ИИ обработал {count} кадров')
             codec = ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '18', '-b:v', '0'] if nvidia else ['-c:v', 'libx264', '-preset', 'fast', '-crf', '18']
             on_status(f'Часть {index+1}/{chunks}: сборка MP4')
-            stage([ffmpeg, '-v', 'error', '-y', '-framerate', str(output_fps), '-i', str(scaled/'%08d.png'), '-ss', str(start+offset), '-t', str(length), '-i', source, '-map', '0:v:0', '-map', '1:a:0?'] + codec + ['-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-shortest', str(part)], on_process)
+            stage([ffmpeg, '-v', 'error', '-y', '-framerate', str(output_fps), '-i', str(scaled/'%08d.png'), '-ss', str(start+offset), '-t', str(length), '-i', source, '-map', '0:v:0', '-map', '1:a:0?', '-vf', 'scale=iw/2:ih/2:flags=lanczos'] + codec + ['-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-shortest', str(part)], on_process)
             parts.append(part)
             shutil.rmtree(raw); shutil.rmtree(scaled)
             report(1, 'готово')

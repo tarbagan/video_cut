@@ -43,19 +43,29 @@ class App(tk.Tk):
         self.nvidia = tk.BooleanVar(value=True)
         self.settings_file = Path(os.environ.get('APPDATA', str(Path.home()))) / 'DubCut' / 'settings.json'
         try:
-            saved_model = json.loads(self.settings_file.read_text(encoding='utf-8')).get('model_dir', '')
+            saved_settings = json.loads(self.settings_file.read_text(encoding='utf-8'))
         except (OSError, ValueError):
-            saved_model = ''
+            saved_settings = {}
+        saved_model = saved_settings.get('model_dir', '')
         for existing_model in (Path(r'C:\PythonProgect\Restoration_Photos\Real-ESRGAN'), Path(r'C:\PythonProgect\VideoGen\tools\realesrgan-ncnn-vulkan')):
             if not saved_model and (existing_model / 'realesrgan-ncnn-vulkan.exe').is_file():
                 saved_model = str(existing_model)
         self.model_dir = tk.StringVar(value=saved_model)
+        if saved_settings.get('preset') in PRESETS:
+            self.preset.set(saved_settings['preset'])
+        if saved_settings.get('field_order') in ('Авто', 'Верхнее первое (TFF)', 'Нижнее первое (BFF)'):
+            self.field_order.set(saved_settings['field_order'])
+        for key, variable in [('deinterlace', self.deinterlace), ('upscale', self.upscale), ('nvidia', self.nvidia)]:
+            if isinstance(saved_settings.get(key), bool):
+                variable.set(saved_settings[key])
         self.status = tk.StringVar(value='Откройте видео, чтобы начать')
         self.info = tk.StringVar(value='Нет открытого файла')
         self.position = tk.DoubleVar()
         self.duration = 0
         self.fps = 25.0
         self.zoom = tk.DoubleVar(value=1)
+        if isinstance(saved_settings.get('zoom'), (int, float)):
+            self.zoom.set(max(1, min(100, saved_settings['zoom'])))
         self.clips = []
         self.process = None
         self.frame_image = None
@@ -78,6 +88,7 @@ class App(tk.Tk):
         style.configure('TCheckbutton', background=BG, foreground=INK, font=('Segoe UI', 10))
         style.configure('Horizontal.TScale', background=BG)
         self.build()
+        self.protocol('WM_DELETE_WINDOW', self.close_app)
 
     def build(self):
         header = ttk.Frame(self)
@@ -157,11 +168,12 @@ class App(tk.Tk):
         ttk.Checkbutton(sidebar, text='Деинтерлейс BWDIF', variable=self.deinterlace).pack(anchor='w', pady=(20, 4))
         ttk.Label(sidebar, text='Порядок полей', style='Muted.TLabel').pack(anchor='w')
         ttk.Combobox(sidebar, textvariable=self.field_order, values=['Авто', 'Верхнее первое (TFF)', 'Нижнее первое (BFF)'], state='readonly').pack(fill='x', pady=(3, 5))
-        ttk.Checkbutton(sidebar, text='ИИ увеличение 2× · General x4v3', variable=self.upscale).pack(anchor='w')
+        ttk.Checkbutton(sidebar, text='ИИ 2× · SRVGGNetCompact (General x4v3)', variable=self.upscale).pack(anchor='w')
         ttk.Button(sidebar, text='Папка модели…', command=self.choose_model).pack(anchor='w', pady=(8, 0))
         ttk.Label(sidebar, textvariable=self.model_dir, style='Muted.TLabel', wraplength=250).pack(anchor='w', pady=(3, 0))
         ttk.Checkbutton(sidebar, text='NVIDIA GPU · быстрый экспорт', variable=self.nvidia).pack(anchor='w', pady=(10, 0))
         ttk.Label(sidebar, text='H.264 · MP4 · NVENC или x264', style='Muted.TLabel').pack(anchor='w', pady=(20, 0))
+        ttk.Button(sidebar, text='Сохранить настройки', command=self.save_settings).pack(anchor='w', pady=(10, 0))
         footer = ttk.Frame(self)
         footer.pack(fill='x', padx=24, pady=20)
         ttk.Label(footer, textvariable=self.status, style='Muted.TLabel').pack(side='left')
@@ -213,8 +225,30 @@ class App(tk.Tk):
             messagebox.showerror('Модель', 'Нужна папка с realesrgan-ncnn-vulkan.exe и подпапкой models')
             return
         self.model_dir.set(str(folder))
-        self.settings_file.parent.mkdir(parents=True, exist_ok=True)
-        self.settings_file.write_text(json.dumps({'model_dir': str(folder)}, ensure_ascii=False), encoding='utf-8')
+        self.save_settings(silent=True)
+
+    def save_settings(self, silent=False):
+        settings = {
+            'model_dir': self.model_dir.get(),
+            'preset': self.preset.get(),
+            'deinterlace': self.deinterlace.get(),
+            'field_order': self.field_order.get(),
+            'upscale': self.upscale.get(),
+            'nvidia': self.nvidia.get(),
+            'zoom': self.zoom.get(),
+        }
+        try:
+            self.settings_file.parent.mkdir(parents=True, exist_ok=True)
+            self.settings_file.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding='utf-8')
+            if not silent:
+                self.status.set('Настройки сохранены')
+        except OSError as exc:
+            messagebox.showerror('Настройки', str(exc))
+
+    def close_app(self):
+        self.stop_playback()
+        self.save_settings(silent=True)
+        self.destroy()
 
     def seconds(self, value):
         parts = value.split(':')
