@@ -11,12 +11,20 @@ def encode_segment(command, duration, on_process, on_progress):
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=log, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
         on_process(process)
         frame = 0
+        elapsed = 0.0
         for line in process.stdout:
             key, _, value = line.strip().partition('=')
             if key == 'frame':
-                frame = int(value or 0)
+                try:
+                    frame = int(value)
+                except ValueError:
+                    pass
             if key == 'out_time_us':
-                on_progress(min(0.99, int(value)/1_000_000/max(duration, 0.001)), f'Кадр {frame} · {int(value)/1_000_000:.1f} / {duration:.1f} с')
+                try:
+                    elapsed = max(elapsed, int(value) / 1_000_000)
+                except ValueError:
+                    continue
+                on_progress(min(0.99, elapsed/max(duration, 0.001)), f'Кадр {frame} · {elapsed:.1f} / {duration:.1f} с')
         process.wait()
         if process.returncode:
             log.seek(0)
