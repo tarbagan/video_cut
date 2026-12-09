@@ -39,7 +39,7 @@ class App(tk.Tk):
         self.preset = tk.StringVar(value='Оригинал')
         self.deinterlace = tk.BooleanVar(value=True)
         self.field_order = tk.StringVar(value='Авто')
-        self.upscale = tk.BooleanVar()
+        self.ai_mode = tk.StringVar(value='Без ИИ')
         self.nvidia = tk.BooleanVar(value=True)
         self.settings_file = Path(os.environ.get('APPDATA', str(Path.home()))) / 'DubCut' / 'settings.json'
         try:
@@ -51,11 +51,23 @@ class App(tk.Tk):
             if not saved_model and (existing_model / 'realesrgan-ncnn-vulkan.exe').is_file():
                 saved_model = str(existing_model)
         self.model_dir = tk.StringVar(value=saved_model)
+        self.rtx_exe = tk.StringVar(value=saved_settings.get('rtx_exe', ''))
+        if not self.rtx_exe.get():
+            base = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
+            candidate = base / 'rtx_vsr' / 'sdr2hdr_cli.exe'
+            if not candidate.is_file():
+                candidate = base / 'rtx_vsr' / 'runtime' / 'sdr2hdr_cli.exe'
+            if candidate.is_file():
+                self.rtx_exe.set(str(candidate))
+        if saved_settings.get('ai_mode') in ('Без ИИ', 'SRVGGNetCompact 2×', 'NVIDIA RTX VSR 2×'):
+            self.ai_mode.set(saved_settings['ai_mode'])
+        elif saved_settings.get('upscale') is True:
+            self.ai_mode.set('SRVGGNetCompact 2×')
         if saved_settings.get('preset') in PRESETS:
             self.preset.set(saved_settings['preset'])
         if saved_settings.get('field_order') in ('Авто', 'Верхнее первое (TFF)', 'Нижнее первое (BFF)'):
             self.field_order.set(saved_settings['field_order'])
-        for key, variable in [('deinterlace', self.deinterlace), ('upscale', self.upscale), ('nvidia', self.nvidia)]:
+        for key, variable in [('deinterlace', self.deinterlace), ('nvidia', self.nvidia)]:
             if isinstance(saved_settings.get(key), bool):
                 variable.set(saved_settings[key])
         self.status = tk.StringVar(value='Откройте видео, чтобы начать')
@@ -149,8 +161,17 @@ class App(tk.Tk):
         self.now_label.pack(side='left')
         self.total_label = ttk.Label(marks, text='00:00:00', style='Muted.TLabel')
         self.total_label.pack(side='right')
-        sidebar = ttk.Frame(body)
-        sidebar.grid(row=0, column=1, sticky='nsew')
+        sidebar_area = ttk.Frame(body)
+        sidebar_area.grid(row=0, column=1, sticky='nsew')
+        sidebar_canvas = tk.Canvas(sidebar_area, bg=BG, highlightthickness=0)
+        sidebar_scroll = ttk.Scrollbar(sidebar_area, orient='vertical', command=sidebar_canvas.yview)
+        sidebar_canvas.configure(yscrollcommand=sidebar_scroll.set)
+        sidebar_scroll.pack(side='right', fill='y')
+        sidebar_canvas.pack(side='left', fill='both', expand=True)
+        sidebar = ttk.Frame(sidebar_canvas)
+        sidebar_window = sidebar_canvas.create_window(0, 0, window=sidebar, anchor='nw')
+        sidebar.bind('<Configure>', lambda _event: sidebar_canvas.configure(scrollregion=sidebar_canvas.bbox('all')))
+        sidebar_canvas.bind('<Configure>', lambda event: sidebar_canvas.itemconfigure(sidebar_window, width=event.width))
         ttk.Label(sidebar, text='ФРАГМЕНТ', style='Title.TLabel').pack(anchor='w', pady=(0, 14))
         for label, variable in [('Начало', self.start), ('Конец', self.end)]:
             ttk.Label(sidebar, text=label).pack(anchor='w', pady=(5, 3))
@@ -167,9 +188,12 @@ class App(tk.Tk):
         ttk.Checkbutton(sidebar, text='Деинтерлейс BWDIF', variable=self.deinterlace).pack(anchor='w', pady=(20, 4))
         ttk.Label(sidebar, text='Порядок полей', style='Muted.TLabel').pack(anchor='w')
         ttk.Combobox(sidebar, textvariable=self.field_order, values=['Авто', 'Верхнее первое (TFF)', 'Нижнее первое (BFF)'], state='readonly').pack(fill='x', pady=(3, 5))
-        ttk.Checkbutton(sidebar, text='ИИ 2× · SRVGGNetCompact (General x4v3)', variable=self.upscale).pack(anchor='w')
+        ttk.Label(sidebar, text='Улучшение 2×', style='Muted.TLabel').pack(anchor='w', pady=(10, 0))
+        ttk.Combobox(sidebar, textvariable=self.ai_mode, values=['Без ИИ', 'SRVGGNetCompact 2×', 'NVIDIA RTX VSR 2×'], state='readonly').pack(fill='x', pady=(3, 0))
         ttk.Button(sidebar, text='Папка модели…', command=self.choose_model).pack(anchor='w', pady=(8, 0))
         ttk.Label(sidebar, textvariable=self.model_dir, style='Muted.TLabel', wraplength=250).pack(anchor='w', pady=(3, 0))
+        ttk.Button(sidebar, text='RTX VSR: выбрать EXE…', command=self.choose_rtx).pack(anchor='w', pady=(8, 0))
+        ttk.Label(sidebar, textvariable=self.rtx_exe, style='Muted.TLabel', wraplength=250).pack(anchor='w', pady=(3, 0))
         ttk.Checkbutton(sidebar, text='NVIDIA GPU · быстрый экспорт', variable=self.nvidia).pack(anchor='w', pady=(10, 0))
         ttk.Label(sidebar, text='H.264 · MP4 · NVENC или x264', style='Muted.TLabel').pack(anchor='w', pady=(20, 0))
         ttk.Button(sidebar, text='Сохранить настройки', command=self.save_settings).pack(anchor='w', pady=(10, 0))
@@ -229,13 +253,20 @@ class App(tk.Tk):
         self.model_dir.set(str(folder))
         self.save_settings(silent=True)
 
+    def choose_rtx(self):
+        selected = filedialog.askopenfilename(title='Выберите sdr2hdr_cli.exe', filetypes=[('sdr2hdr_cli.exe', 'sdr2hdr_cli.exe'), ('EXE', '*.exe')])
+        if selected:
+            self.rtx_exe.set(selected)
+            self.save_settings(silent=True)
+
     def save_settings(self, silent=False):
         settings = {
             'model_dir': self.model_dir.get(),
             'preset': self.preset.get(),
             'deinterlace': self.deinterlace.get(),
             'field_order': self.field_order.get(),
-            'upscale': self.upscale.get(),
+            'ai_mode': self.ai_mode.get(),
+            'rtx_exe': self.rtx_exe.get(),
             'nvidia': self.nvidia.get(),
             'zoom': self.zoom.get(),
         }
@@ -623,7 +654,11 @@ class App(tk.Tk):
                 bundled = Path(getattr(sys, '_MEIPASS', base)) / 'realesrgan'
                 custom = Path(self.model_dir.get()) if self.model_dir.get() else None
                 model_dir = custom if custom and (custom / 'realesrgan-ncnn-vulkan.exe').is_file() else bundled if (bundled / 'realesrgan-ncnn-vulkan.exe').is_file() else base / 'realesrgan'
-                export_segments([interval], output, lambda path, interval: self.command(path, interval), self.upscale.get(), self.source.get(), self.filters(), executable('ffmpeg'), executable('ffprobe'), model_dir, self.nvidia.get(), lambda process: setattr(self, 'process', process), self.report_progress)
+                if self.ai_mode.get() == 'NVIDIA RTX VSR 2×':
+                    from rtx_export import export_rtx
+                    export_rtx(self.source.get(), output, interval, self.filters(), executable('ffmpeg'), self.rtx_exe.get(), lambda process: setattr(self, 'process', process), self.report_progress)
+                else:
+                    export_segments([interval], output, lambda path, interval: self.command(path, interval), self.ai_mode.get() == 'SRVGGNetCompact 2×', self.source.get(), self.filters(), executable('ffmpeg'), executable('ffprobe'), model_dir, self.nvidia.get(), lambda process: setattr(self, 'process', process), self.report_progress)
                 self.report_progress(100, 'Готово: ' + output)
             except Exception as exc:
                 error = str(exc)
