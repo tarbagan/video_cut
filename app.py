@@ -66,7 +66,6 @@ class App(tk.Tk):
         self.zoom = tk.DoubleVar(value=1)
         if isinstance(saved_settings.get('zoom'), (int, float)):
             self.zoom.set(max(1, min(100, saved_settings['zoom'])))
-        self.clips = []
         self.process = None
         self.frame_image = None
         self.preview_token = 0
@@ -154,15 +153,6 @@ class App(tk.Tk):
         row.pack(fill='x', pady=(8, 24))
         ttk.Button(row, text='Начало ← кадр', command=lambda: self.mark(self.start)).pack(side='left')
         ttk.Button(row, text='Конец ← кадр', command=lambda: self.mark(self.end)).pack(side='right')
-        ttk.Button(sidebar, text='Добавить фрагмент в монтаж', command=self.add_clip).pack(fill='x', pady=(0, 7))
-        self.clip_list = tk.Listbox(sidebar, height=5, bg=PANEL, fg=INK, selectbackground=ACCENT, selectforeground=BG, borderwidth=0, font=('Segoe UI', 10))
-        self.clip_list.pack(fill='x')
-        self.clip_list.bind('<<ListboxSelect>>', self.select_clip)
-        clips_row = ttk.Frame(sidebar)
-        clips_row.pack(fill='x', pady=(5, 14))
-        ttk.Button(clips_row, text='Удалить', command=self.remove_clip).pack(side='left')
-        ttk.Button(clips_row, text='↑', command=lambda: self.move_clip(-1)).pack(side='right')
-        ttk.Button(clips_row, text='↓', command=lambda: self.move_clip(1)).pack(side='right')
         ttk.Label(sidebar, text='ФОРМАТ КАДРА', style='Title.TLabel').pack(anchor='w', pady=(0, 12))
         ttk.Combobox(sidebar, textvariable=self.preset, values=list(PRESETS), state='readonly').pack(fill='x')
         ttk.Checkbutton(sidebar, text='Деинтерлейс BWDIF', variable=self.deinterlace).pack(anchor='w', pady=(20, 4))
@@ -180,7 +170,7 @@ class App(tk.Tk):
         self.progress = ttk.Progressbar(footer, length=190, mode='determinate')
         self.progress.pack(side='left', padx=16)
         ttk.Button(footer, text='Отменить экспорт', command=self.cancel).pack(side='right', padx=(8, 0))
-        ttk.Button(footer, text='Экспорт / склейка', style='Accent.TButton', command=self.export).pack(side='right')
+        ttk.Button(footer, text='Сохранить фрагмент', style='Accent.TButton', command=self.export).pack(side='right')
 
     def open_video(self):
         path = filedialog.askopenfilename(filetypes=[('Видео', '*.mp4 *.mov *.mkv *.avi *.ts *.m2ts *.mpg *.mpeg'), ('Все файлы', '*.*')])
@@ -206,8 +196,6 @@ class App(tk.Tk):
         self.info.set(f'{Path(path).name}    ·    {video.get("width", "?")}×{video.get("height", "?")}    ·    {stamp(self.duration)}')
         self.start.set('00:00:00')
         self.end.set(stamp(self.duration))
-        self.clips.clear()
-        self.refresh_clips()
         self.slider.configure(to=self.duration)
         self.total_label.configure(text=stamp(self.duration))
         self.position.set(0)
@@ -359,41 +347,6 @@ class App(tk.Tk):
         except ValueError as exc:
             messagebox.showerror('Маркер', str(exc))
 
-    def add_clip(self):
-        try:
-            a, b = self.seconds(self.start.get()), self.seconds(self.end.get())
-            if a < 0 or b > self.duration + 0.001 or b-a < 1/self.fps:
-                raise ValueError('Проверьте границы фрагмента')
-            self.clips.append((a, b))
-            self.refresh_clips()
-            self.clip_list.selection_set(len(self.clips)-1)
-        except ValueError as exc:
-            messagebox.showerror('Фрагмент', str(exc))
-
-    def refresh_clips(self):
-        self.clip_list.delete(0, tk.END)
-        for i, (a, b) in enumerate(self.clips, 1):
-            self.clip_list.insert(tk.END, f'{i:02}   {stamp(a)} → {stamp(b)}   ({stamp(b-a)})')
-
-    def select_clip(self, _event):
-        selected = self.clip_list.curselection()
-        if selected:
-            a, b = self.clips[selected[0]]
-            self.start.set(stamp(a)); self.end.set(stamp(b))
-            self.seek_marker(self.start)
-
-    def remove_clip(self):
-        selected = self.clip_list.curselection()
-        if selected:
-            self.clips.pop(selected[0]); self.refresh_clips()
-
-    def move_clip(self, direction):
-        selected = self.clip_list.curselection()
-        if selected and 0 <= selected[0]+direction < len(self.clips):
-            i = selected[0]
-            self.clips[i], self.clips[i+direction] = self.clips[i+direction], self.clips[i]
-            self.refresh_clips(); self.clip_list.selection_set(i+direction)
-
     def marker_x(self, seconds):
         left, span = self.visible_range()
         return 12 + (self.timeline.winfo_width()-24) * (seconds-left) / max(span, 0.001)
@@ -544,9 +497,8 @@ class App(tk.Tk):
         if not output:
             return
         try:
-            intervals = list(self.clips) if self.clips else [(self.seconds(self.start.get()), self.seconds(self.end.get()))]
-            for interval in intervals:
-                self.command(output, interval)
+            interval = (self.seconds(self.start.get()), self.seconds(self.end.get()))
+            self.command(output, interval)
         except ValueError as exc:
             messagebox.showerror('Экспорт', str(exc))
             return
@@ -559,7 +511,7 @@ class App(tk.Tk):
                 bundled = Path(getattr(sys, '_MEIPASS', base)) / 'realesrgan'
                 custom = Path(self.model_dir.get()) if self.model_dir.get() else None
                 model_dir = custom if custom and (custom / 'realesrgan-ncnn-vulkan.exe').is_file() else bundled if (bundled / 'realesrgan-ncnn-vulkan.exe').is_file() else base / 'realesrgan'
-                export_segments(intervals, output, lambda path, interval: self.command(path, interval), self.upscale.get(), self.source.get(), self.filters(), executable('ffmpeg'), executable('ffprobe'), model_dir, self.nvidia.get(), lambda process: setattr(self, 'process', process), self.report_progress)
+                export_segments([interval], output, lambda path, interval: self.command(path, interval), self.upscale.get(), self.source.get(), self.filters(), executable('ffmpeg'), executable('ffprobe'), model_dir, self.nvidia.get(), lambda process: setattr(self, 'process', process), self.report_progress)
                 self.report_progress(100, 'Готово: ' + output)
             except Exception as exc:
                 error = str(exc)
