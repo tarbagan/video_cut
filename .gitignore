@@ -8,6 +8,7 @@ dist_stage/
 build-log.txt
 realesrgan/
 rtx_vsr/
+DubCut-Windows.zip
 realesrgan.zip
 ai-test.mp4
 nvenc-test.mp4

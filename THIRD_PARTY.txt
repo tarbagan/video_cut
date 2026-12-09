@@ -1,0 +1,9 @@
+Dub Cut Windows package includes FFmpeg 7.1.1 binaries (ffmpeg.exe, ffplay.exe,
+ffprobe.exe) from the full build at https://www.gyan.dev/ffmpeg/builds/ .
+That build is GPLv3. FFmpeg source and build information are available from
+https://www.gyan.dev/ffmpeg/builds/ and https://ffmpeg.org/download.html .
+FFmpeg is a separate project and is not part of Dub Cut's source code.
+
+Optional NVIDIA RTX VSR support uses a separately downloaded sdr2hdr package:
+https://github.com/zizhenliu0427/sdr2hdr/releases .
+Its NVIDIA SDK components are not included in this archive.
