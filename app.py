@@ -73,6 +73,11 @@ class App(tk.Tk):
         self.drag_marker = None
         self.play_process = None
         self.audio_process = None
+        self.frame_process = None
+        self.thumb_cache = {}
+        self.thumb_images = {}
+        self.thumb_token = 0
+        self.filmstrip_view = None
         style = ttk.Style(self)
         style.theme_use('clam')
         style.configure('TFrame', background=BG)
@@ -98,8 +103,9 @@ class App(tk.Tk):
         body = ttk.Frame(self)
         body.pack(fill='both', expand=True, padx=24)
         body.columnconfigure(0, weight=3)
-        body.columnconfigure(1, weight=1)
+        body.columnconfigure(1, weight=1, minsize=300)
         body.rowconfigure(0, weight=1)
+        body.grid_propagate(False)
         left = ttk.Frame(body)
         left.grid(row=0, column=0, sticky='nsew', padx=(0, 22))
         self.canvas = tk.Canvas(left, bg='#090c12', highlightthickness=0, height=400)
@@ -107,20 +113,23 @@ class App(tk.Tk):
         self.canvas.create_text(330, 200, text='Откройте видео для предпросмотра', fill=MUTED, font=('Segoe UI', 15), tags='placeholder')
         controls = ttk.Frame(left)
         controls.pack(fill='x', pady=(14, 0))
-        ttk.Button(controls, text='◀  −1 кадр', command=lambda: self.step(-1)).pack(side='left')
-        ttk.Button(controls, text='+1 кадр  ▶', command=lambda: self.step(1)).pack(side='left', padx=8)
-        self.play_button = ttk.Button(controls, text='▶  Воспроизвести', command=self.preview)
+        self.play_button = ttk.Button(controls, text='▶  Воспроизвести', width=19, command=self.preview)
         self.play_button.pack(side='right')
-        ttk.Button(controls, text='▶ от A', command=lambda: self.seek_marker(self.start, True)).pack(side='right', padx=6)
-        ttk.Button(controls, text='К A', command=lambda: self.seek_marker(self.start)).pack(side='right')
-        ttk.Button(controls, text='К B', command=lambda: self.seek_marker(self.end)).pack(side='right', padx=6)
         ttk.Button(controls, text='Копировать время', command=self.copy_playhead_time).pack(side='right', padx=6)
         self.slider = ttk.Scale(left, from_=0, to=1, variable=self.position, command=self.scrub)
         self.slider.pack(fill='x', pady=(34, 0))
         self.position_label = tk.Label(left, text=stamp(0), bg=ACCENT, fg=BG, padx=7, pady=3, font=('Segoe UI Semibold', 9))
         self.slider.bind('<Configure>', lambda _event: self.update_position_label())
         self.slider.bind('<Button-3>', self.show_slider_menu)
+        self.slider.bind('<MouseWheel>', self.wheel_seek)
         self.after_idle(self.update_position_label)
+        self.filmstrip = tk.Canvas(left, height=98, bg='#0b1018', highlightthickness=0, cursor='hand2')
+        self.filmstrip.pack(fill='x', pady=(8, 0))
+        self.filmstrip.bind('<Configure>', lambda _event: self.draw_filmstrip())
+        self.filmstrip.bind('<Button-1>', self.filmstrip_seek)
+        self.filmstrip.bind('<B1-Motion>', self.filmstrip_seek)
+        self.filmstrip.bind('<ButtonRelease-1>', lambda _event: self.show_frame(self.position.get()))
+        self.filmstrip.bind('<MouseWheel>', self.wheel_seek)
         self.timeline = tk.Canvas(left, height=32, bg=BG, highlightthickness=0, cursor='hand2')
         self.timeline.pack(fill='x', pady=(4, 0))
         self.timeline.bind('<Configure>', lambda _event: self.draw_timeline())
@@ -128,12 +137,12 @@ class App(tk.Tk):
         self.timeline.bind('<B1-Motion>', self.timeline_drag)
         self.timeline.bind('<ButtonRelease-1>', lambda _event: setattr(self, 'drag_marker', None))
         self.timeline.bind('<Button-3>', self.show_timeline_menu)
+        self.timeline.bind('<MouseWheel>', self.wheel_seek)
         zoom_row = ttk.Frame(left)
         zoom_row.pack(fill='x')
         ttk.Label(zoom_row, text='Масштаб шкалы', style='Muted.TLabel').pack(side='left')
-        ttk.Scale(zoom_row, from_=1, to=100, variable=self.zoom, command=lambda _value: self.draw_timeline()).pack(side='left', fill='x', expand=True, padx=10)
-        ttk.Button(zoom_row, text='− 1 кадр', command=lambda: self.step(-1)).pack(side='left')
-        ttk.Button(zoom_row, text='+ 1 кадр', command=lambda: self.step(1)).pack(side='left')
+        ttk.Scale(zoom_row, from_=1, to=100, variable=self.zoom, command=lambda _value: (self.draw_timeline(), self.draw_filmstrip())).pack(side='left', fill='x', expand=True, padx=10)
+        ttk.Button(zoom_row, text='✂  Разрезать', command=self.split_menu).pack(side='right')
         marks = ttk.Frame(left)
         marks.pack(fill='x', pady=8)
         self.now_label = ttk.Label(marks, text='00:00:00', style='Muted.TLabel')
@@ -166,11 +175,13 @@ class App(tk.Tk):
         ttk.Button(sidebar, text='Сохранить настройки', command=self.save_settings).pack(anchor='w', pady=(10, 0))
         footer = ttk.Frame(self)
         footer.pack(fill='x', padx=24, pady=20)
-        ttk.Label(footer, textvariable=self.status, style='Muted.TLabel').pack(side='left')
+        ttk.Label(footer, textvariable=self.status, style='Muted.TLabel', width=48, anchor='w').pack(side='left')
         self.progress = ttk.Progressbar(footer, length=190, mode='determinate')
         self.progress.pack(side='left', padx=16)
         ttk.Button(footer, text='Отменить экспорт', command=self.cancel).pack(side='right', padx=(8, 0))
         ttk.Button(footer, text='Сохранить фрагмент', style='Accent.TButton', command=self.export).pack(side='right')
+        self.bind('<Left>', lambda _event: self.step(-1))
+        self.bind('<Right>', lambda _event: self.step(1))
 
     def open_video(self):
         path = filedialog.askopenfilename(filetypes=[('Видео', '*.mp4 *.mov *.mkv *.avi *.ts *.m2ts *.mpg *.mpeg'), ('Все файлы', '*.*')])
@@ -199,8 +210,11 @@ class App(tk.Tk):
         self.slider.configure(to=self.duration)
         self.total_label.configure(text=stamp(self.duration))
         self.position.set(0)
+        self.thumb_cache.clear()
+        self.filmstrip_view = None
         self.update_position_label()
         self.draw_timeline()
+        self.draw_filmstrip()
         self.show_frame(0)
         self.status.set('Видео готово')
 
@@ -255,24 +269,122 @@ class App(tk.Tk):
         self.draw_timeline()
         self.preview_token += 1
         token = self.preview_token
-        self.after(180, lambda: self.show_frame(float(value)) if token == self.preview_token else None)
+        self.draw_filmstrip()
+        self.after(80, lambda: self.show_frame(float(value)) if token == self.preview_token else None)
 
     def show_frame(self, position):
         if not self.source.get() or not executable('ffmpeg'):
             return
+        if self.frame_process and self.frame_process.poll() is None:
+            self.frame_process.terminate()
         token = self.preview_token
         path = self.source.get()
         def load():
             preview_filters = (self.deinterlace_filter() + ',' if self.deinterlace.get() else '') + 'scale=960:540:force_original_aspect_ratio=decrease'
             cmd = [executable('ffmpeg'), '-v', 'error', '-ss', str(position), '-i', path, '-frames:v', '1', '-vf', preview_filters, '-f', 'image2pipe', '-vcodec', 'mjpeg', '-']
-            result = subprocess.run(cmd, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
-            if result.returncode == 0 and result.stdout:
+            process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+            self.frame_process = process
+            data, _ = process.communicate()
+            if process.returncode == 0 and data:
                 try:
-                    image = Image.open(io.BytesIO(result.stdout)).copy()
+                    image = Image.open(io.BytesIO(data)).copy()
                     self.after(0, lambda: self.paint(image) if token == self.preview_token else None)
                 except Exception:
                     pass
         threading.Thread(target=load, daemon=True).start()
+
+    def wheel_seek(self, event):
+        if self.duration:
+            step = 1 / self.fps if event.state & 1 else 1
+            value = max(0, min(self.duration, self.position.get() - event.delta / 120 * step))
+            self.position.set(value)
+            self.scrub(value)
+        return 'break'
+
+    def filmstrip_seek(self, event):
+        if not self.duration:
+            return
+        left, span = self.visible_range()
+        value = max(0, min(self.duration, left + event.x / max(self.filmstrip.winfo_width(), 1) * span))
+        value = round(value * self.fps) / self.fps
+        self.position.set(value)
+        self.scrub(value)
+
+    def draw_filmstrip(self):
+        if not hasattr(self, 'filmstrip'):
+            return
+        c = self.filmstrip
+        c.delete('all')
+        self.thumb_images = []
+        if not self.duration or not self.source.get():
+            return
+        width = max(c.winfo_width(), 1)
+        left, span = self.visible_range()
+        count = max(1, (width + 129) // 130)
+        cell = width / count
+        samples = [min(self.duration, left + (i + .5) * span / count) for i in range(count)]
+        for i, t in enumerate(samples):
+            x = i * cell
+            key = (self.source.get(), round(t, 2))
+            photo = self.thumb_cache.get(key)
+            if photo:
+                self.thumb_images.append(photo)
+                c.create_image(x + cell / 2, 37, image=photo)
+            else:
+                c.create_rectangle(x, 0, x + cell, 74, fill='#1d2938', outline='#354155')
+            c.create_text(x + 4, 88, text=stamp(t), anchor='w', fill=MUTED, font=('Segoe UI', 8))
+        x = (self.position.get() - left) / max(span, .001) * width
+        c.create_line(x, 0, x, 98, fill='#ffffff', width=2)
+        view = (self.source.get(), round(left, 2), round(span, 2), width)
+        if view == self.filmstrip_view:
+            return
+        self.filmstrip_view = view
+        self.thumb_token += 1
+        token = self.thumb_token
+        def load_thumbs():
+            for t in samples:
+                if token != self.thumb_token:
+                    return
+                key = (view[0], round(t, 2))
+                if key in self.thumb_cache:
+                    continue
+                cmd = [executable('ffmpeg'), '-v', 'error', '-ss', str(t), '-i', view[0], '-frames:v', '1', '-vf', 'scale=130:74:force_original_aspect_ratio=decrease,pad=130:74:(ow-iw)/2:(oh-ih)/2', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-']
+                result = subprocess.run(cmd, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+                if result.returncode or not result.stdout:
+                    continue
+                try:
+                    frame = Image.open(io.BytesIO(result.stdout)).copy()
+                    def accept(frame=frame, key=key):
+                        if token == self.thumb_token:
+                            self.thumb_cache[key] = ImageTk.PhotoImage(frame)
+                            if len(self.thumb_cache) > 160:
+                                self.thumb_cache.pop(next(iter(self.thumb_cache)))
+                            self.draw_filmstrip()
+                    self.after(0, accept)
+                except Exception:
+                    pass
+        threading.Thread(target=load_thumbs, daemon=True).start()
+
+    def split_menu(self):
+        if not self.duration:
+            return
+        cut = self.position.get()
+        try:
+            a, b = self.seconds(self.start.get()), self.seconds(self.end.get())
+        except ValueError:
+            return
+        if not a < cut < b:
+            self.status.set('Поставьте бегунок между A и B')
+            return
+        menu = tk.Menu(self, tearoff=False)
+        menu.add_command(label='Оставить до разреза', command=lambda: self.set_cut(self.end, cut))
+        menu.add_command(label='Оставить после разреза', command=lambda: self.set_cut(self.start, cut))
+        menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
+
+    def set_cut(self, marker, cut):
+        marker.set(stamp(cut))
+        self.draw_timeline()
+        self.status.set('Граница фрагмента: ' + stamp(cut))
 
     def paint(self, image):
         self.canvas.delete('all')
@@ -353,7 +465,7 @@ class App(tk.Tk):
 
     def visible_range(self):
         span = max(self.duration / self.zoom.get(), 1 / self.fps)
-        left = max(0, min(self.position.get()-span/2, self.duration-span))
+        left = max(0, min(int(self.position.get() / span) * span, self.duration-span))
         return left, span
 
     def draw_timeline(self):
