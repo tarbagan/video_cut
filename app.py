@@ -75,6 +75,13 @@ class App(tk.Tk):
         self.position = tk.DoubleVar()
         self.duration = 0
         self.fps = 25.0
+        self.video_width = 0
+        self.video_height = 0
+        self.crop_rect = None
+        self.crop_mode = False
+        self.crop_ready = False
+        self.crop_origin = None
+        self.preview_bounds = None
         self.zoom = tk.DoubleVar(value=1)
         if isinstance(saved_settings.get('zoom'), (int, float)):
             self.zoom.set(max(1, min(100, saved_settings['zoom'])))
@@ -122,12 +129,19 @@ class App(tk.Tk):
         left.grid(row=0, column=0, sticky='nsew', padx=(0, 22))
         self.canvas = tk.Canvas(left, bg='#090c12', highlightthickness=0, height=400)
         self.canvas.pack(fill='both', expand=True)
+        self.canvas.bind('<Button-1>', self.crop_down)
+        self.canvas.bind('<B1-Motion>', self.crop_drag)
+        self.canvas.bind('<ButtonRelease-1>', self.crop_up)
         self.canvas.create_text(330, 200, text='Откройте видео для предпросмотра', fill=MUTED, font=('Segoe UI', 15), tags='placeholder')
         controls = ttk.Frame(left)
         controls.pack(fill='x', pady=(14, 0))
+        ttk.Button(controls, text='Выделить crop', command=self.begin_crop).pack(side='left')
+        ttk.Button(controls, text='Сбросить crop', command=self.reset_crop).pack(side='left', padx=6)
         self.play_button = ttk.Button(controls, text='▶  Воспроизвести', width=19, command=self.preview)
         self.play_button.pack(side='right')
         ttk.Button(controls, text='Копировать время', command=self.copy_playhead_time).pack(side='right', padx=6)
+        self.crop_label = ttk.Label(left, text='Crop: весь кадр', style='Muted.TLabel')
+        self.crop_label.pack(anchor='w', pady=(5, 0))
         self.slider = ttk.Scale(left, from_=0, to=1, variable=self.position, command=self.scrub)
         self.slider.pack(fill='x', pady=(34, 0))
         self.position_label = tk.Label(left, text=stamp(0), bg=ACCENT, fg=BG, padx=7, pady=3, font=('Segoe UI Semibold', 9))
@@ -223,6 +237,12 @@ class App(tk.Tk):
         data = json.loads(result.stdout)
         self.duration = float(data['format']['duration'])
         video = next((s for s in data['streams'] if 'width' in s), {})
+        self.video_width = int(video.get('width') or 0)
+        self.video_height = int(video.get('height') or 0)
+        self.crop_rect = None
+        self.crop_mode = False
+        self.crop_ready = False
+        self.crop_label.configure(text='Crop: весь кадр')
         try:
             num, den = video.get('r_frame_rate', '25/1').split('/')
             self.fps = float(num) / float(den)
@@ -311,7 +331,13 @@ class App(tk.Tk):
         token = self.preview_token
         path = self.source.get()
         def load():
-            preview_filters = (self.deinterlace_filter() + ',' if self.deinterlace.get() else '') + 'scale=960:540:force_original_aspect_ratio=decrease'
+            chain = []
+            if self.crop_rect and not self.crop_mode:
+                chain.append(self.crop_filter())
+            if self.deinterlace.get():
+                chain.append(self.deinterlace_filter())
+            chain.append('scale=960:540:force_original_aspect_ratio=decrease')
+            preview_filters = ','.join(chain)
             cmd = [executable('ffmpeg'), '-v', 'error', '-ss', str(position), '-i', path, '-frames:v', '1', '-vf', preview_filters, '-f', 'image2pipe', '-vcodec', 'mjpeg', '-']
             process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
             self.frame_process = process
@@ -423,6 +449,79 @@ class App(tk.Tk):
         image.thumbnail((width, height))
         self.frame_image = ImageTk.PhotoImage(image)
         self.canvas.create_image(width//2, height//2, image=self.frame_image)
+        self.preview_bounds = ((width-image.width)/2, (height-image.height)/2, image.width, image.height)
+        if self.crop_mode:
+            self.crop_ready = True
+
+    def crop_filter(self):
+        x, y, w, h = self.crop_rect
+        return f'crop={w}:{h}:{x}:{y}'
+
+    def begin_crop(self):
+        if not self.source.get() or not self.video_width or not self.video_height:
+            return
+        if self.playing:
+            self.stop_playback()
+        self.crop_mode = True
+        self.crop_ready = False
+        self.crop_origin = None
+        self.crop_label.configure(text='Crop: выделите область на видео мышью')
+        self.preview_token += 1
+        self.show_frame(self.position.get())
+
+    def reset_crop(self):
+        self.crop_rect = None
+        self.crop_mode = False
+        self.crop_ready = False
+        self.crop_origin = None
+        self.crop_label.configure(text='Crop: весь кадр')
+        self.preview_token += 1
+        self.show_frame(self.position.get())
+
+    def crop_point(self, event):
+        if not self.preview_bounds:
+            return None
+        x, y, w, h = self.preview_bounds
+        return max(x, min(x+w, event.x)), max(y, min(y+h, event.y))
+
+    def crop_down(self, event):
+        if not self.crop_mode or not self.crop_ready:
+            return
+        self.crop_origin = self.crop_point(event)
+        self.canvas.delete('crop_selection')
+
+    def crop_drag(self, event):
+        if not self.crop_mode or not self.crop_origin:
+            return
+        x1, y1 = self.crop_origin
+        x2, y2 = self.crop_point(event)
+        self.canvas.delete('crop_selection')
+        self.canvas.create_rectangle(x1, y1, x2, y2, outline=ACCENT, width=2, dash=(5, 3), tags='crop_selection')
+
+    def crop_up(self, event):
+        if not self.crop_mode or not self.crop_origin or not self.preview_bounds:
+            return
+        x1, y1 = self.crop_origin
+        x2, y2 = self.crop_point(event)
+        px, py, pw, ph = self.preview_bounds
+        left, right = sorted((x1, x2))
+        top, bottom = sorted((y1, y2))
+        x = max(0, min(self.video_width-2, int((left-px)/pw*self.video_width)//2*2))
+        y = max(0, min(self.video_height-2, int((top-py)/ph*self.video_height)//2*2))
+        right_px = min(self.video_width//2*2, int((right-px)/pw*self.video_width)//2*2)
+        bottom_px = min(self.video_height//2*2, int((bottom-py)/ph*self.video_height)//2*2)
+        w, h = right_px-x, bottom_px-y
+        self.crop_origin = None
+        if w < 16 or h < 16:
+            self.crop_label.configure(text='Crop: выделите область побольше')
+            self.canvas.delete('crop_selection')
+            return
+        self.crop_rect = (x, y, w, h)
+        self.crop_mode = False
+        self.crop_ready = False
+        self.crop_label.configure(text=f'Crop: {w}×{h}, x={x}, y={y}')
+        self.preview_token += 1
+        self.show_frame(self.position.get())
 
     def step(self, direction):
         self.position.set(max(0, min(self.duration, self.position.get() + direction/self.fps)))
@@ -548,6 +647,8 @@ class App(tk.Tk):
 
     def filters(self):
         chain = []
+        if self.crop_rect:
+            chain.append(self.crop_filter())
         if self.deinterlace.get():
             chain.append(self.deinterlace_filter())
         size = PRESETS[self.preset.get()]
@@ -566,7 +667,7 @@ class App(tk.Tk):
         start, end = interval or (self.seconds(self.start.get()), self.seconds(self.end.get()))
         if end <= start or end > self.duration + 1:
             raise ValueError('Проверьте начало и конец фрагмента')
-        cuda_path = self.nvidia.get() and PRESETS[self.preset.get()] is None and not self.deinterlace.get()
+        cuda_path = self.nvidia.get() and PRESETS[self.preset.get()] is None and not self.deinterlace.get() and not self.crop_rect
         cmd = [executable('ffmpeg'), '-hide_banner', '-y', '-ss', str(start)]
         if cuda_path:
             cmd += ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
@@ -601,7 +702,13 @@ class App(tk.Tk):
     def play_stream(self):
         start = max(self.position.get(), self.seconds(self.start.get()))
         end = self.seconds(self.end.get())
-        preview_filters = (self.deinterlace_filter() + ',' if self.deinterlace.get() else '') + 'fps=15,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2'
+        chain = []
+        if self.crop_rect:
+            chain.append(self.crop_filter())
+        if self.deinterlace.get():
+            chain.append(self.deinterlace_filter())
+        chain.append('fps=15,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2')
+        preview_filters = ','.join(chain)
         cmd = [executable('ffmpeg'), '-v', 'error', '-ss', str(start), '-i', self.source.get(), '-t', str(end-start), '-vf', preview_filters, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
         self.play_process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
         player = executable('ffplay')
