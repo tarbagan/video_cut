@@ -41,6 +41,9 @@ class App(tk.Tk):
         self.field_order = tk.StringVar(value='Авто')
         self.ai_mode = tk.StringVar(value='Без ИИ')
         self.nvidia = tk.BooleanVar(value=True)
+        self.sharpness = tk.DoubleVar(value=0)
+        self.contrast = tk.DoubleVar(value=1)
+        self.saturation = tk.DoubleVar(value=1)
         self.settings_file = Path(os.environ.get('APPDATA', str(Path.home()))) / 'DubCut' / 'settings.json'
         try:
             saved_settings = json.loads(self.settings_file.read_text(encoding='utf-8'))
@@ -70,6 +73,9 @@ class App(tk.Tk):
         for key, variable in [('deinterlace', self.deinterlace), ('nvidia', self.nvidia)]:
             if isinstance(saved_settings.get(key), bool):
                 variable.set(saved_settings[key])
+        for key, variable, low, high in [('sharpness', self.sharpness, 0, 1.5), ('contrast', self.contrast, .5, 1.5), ('saturation', self.saturation, 0, 2)]:
+            if isinstance(saved_settings.get(key), (int, float)):
+                variable.set(max(low, min(high, saved_settings[key])))
         self.status = tk.StringVar(value='Откройте видео, чтобы начать')
         self.info = tk.StringVar(value='Нет открытого файла')
         self.position = tk.DoubleVar()
@@ -202,6 +208,11 @@ class App(tk.Tk):
         ttk.Checkbutton(sidebar, text='Деинтерлейс BWDIF', variable=self.deinterlace).pack(anchor='w', pady=(20, 4))
         ttk.Label(sidebar, text='Порядок полей', style='Muted.TLabel').pack(anchor='w')
         ttk.Combobox(sidebar, textvariable=self.field_order, values=['Авто', 'Верхнее первое (TFF)', 'Нижнее первое (BFF)'], state='readonly').pack(fill='x', pady=(3, 5))
+        ttk.Label(sidebar, text='ФИЛЬТРЫ · видны на кадре', style='Title.TLabel').pack(anchor='w', pady=(12, 4))
+        for label, variable, low, high in [('Резкость', self.sharpness, 0, 1.5), ('Контраст', self.contrast, .5, 1.5), ('Насыщенность', self.saturation, 0, 2)]:
+            ttk.Label(sidebar, text=label, style='Muted.TLabel').pack(anchor='w')
+            ttk.Scale(sidebar, from_=low, to=high, variable=variable, command=self.filter_changed).pack(fill='x', pady=(2, 6))
+        ttk.Button(sidebar, text='Сбросить фильтры', command=self.reset_filters).pack(anchor='w', pady=(0, 8))
         ttk.Label(sidebar, text='Улучшение 2×', style='Muted.TLabel').pack(anchor='w', pady=(10, 0))
         ttk.Combobox(sidebar, textvariable=self.ai_mode, values=['Без ИИ', 'SRVGGNetCompact 2×', 'NVIDIA RTX VSR 2×'], state='readonly').pack(fill='x', pady=(3, 0))
         ttk.Button(sidebar, text='Папка модели…', command=self.choose_model).pack(anchor='w', pady=(8, 0))
@@ -287,6 +298,9 @@ class App(tk.Tk):
             'field_order': self.field_order.get(),
             'ai_mode': self.ai_mode.get(),
             'rtx_exe': self.rtx_exe.get(),
+            'sharpness': self.sharpness.get(),
+            'contrast': self.contrast.get(),
+            'saturation': self.saturation.get(),
             'nvidia': self.nvidia.get(),
             'zoom': self.zoom.get(),
         }
@@ -323,6 +337,28 @@ class App(tk.Tk):
         self.draw_filmstrip()
         self.after(80, lambda: self.show_frame(float(value)) if token == self.preview_token else None)
 
+    def filter_changed(self, _value=None):
+        if not self.source.get():
+            return
+        self.preview_token += 1
+        token = self.preview_token
+        self.after(120, lambda: self.show_frame(self.position.get()) if token == self.preview_token else None)
+
+    def reset_filters(self):
+        self.sharpness.set(0)
+        self.contrast.set(1)
+        self.saturation.set(1)
+        self.filter_changed()
+
+    def picture_filters(self):
+        chain = []
+        contrast, saturation, sharpness = self.contrast.get(), self.saturation.get(), self.sharpness.get()
+        if abs(contrast-1) > .01 or abs(saturation-1) > .01:
+            chain.append(f'eq=contrast={contrast:.3f}:saturation={saturation:.3f}')
+        if sharpness > .01:
+            chain.append(f'unsharp=5:5:{sharpness:.3f}:5:5:0')
+        return chain
+
     def show_frame(self, position):
         if not self.source.get() or not executable('ffmpeg'):
             return
@@ -336,6 +372,7 @@ class App(tk.Tk):
                 chain.append(self.crop_filter())
             if self.deinterlace.get():
                 chain.append(self.deinterlace_filter())
+            chain.extend(self.picture_filters())
             chain.append('scale=960:540:force_original_aspect_ratio=decrease')
             preview_filters = ','.join(chain)
             cmd = [executable('ffmpeg'), '-v', 'error', '-ss', str(position), '-i', path, '-frames:v', '1', '-vf', preview_filters, '-f', 'image2pipe', '-vcodec', 'mjpeg', '-']
@@ -651,6 +688,7 @@ class App(tk.Tk):
             chain.append(self.crop_filter())
         if self.deinterlace.get():
             chain.append(self.deinterlace_filter())
+        chain.extend(self.picture_filters())
         size = PRESETS[self.preset.get()]
         if size:
             w, h = size
@@ -667,7 +705,7 @@ class App(tk.Tk):
         start, end = interval or (self.seconds(self.start.get()), self.seconds(self.end.get()))
         if end <= start or end > self.duration + 1:
             raise ValueError('Проверьте начало и конец фрагмента')
-        cuda_path = self.nvidia.get() and PRESETS[self.preset.get()] is None and not self.deinterlace.get() and not self.crop_rect
+        cuda_path = self.nvidia.get() and PRESETS[self.preset.get()] is None and not self.deinterlace.get() and not self.crop_rect and not self.picture_filters()
         cmd = [executable('ffmpeg'), '-hide_banner', '-y', '-ss', str(start)]
         if cuda_path:
             cmd += ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
@@ -707,6 +745,7 @@ class App(tk.Tk):
             chain.append(self.crop_filter())
         if self.deinterlace.get():
             chain.append(self.deinterlace_filter())
+        chain.extend(self.picture_filters())
         chain.append('fps=15,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2')
         preview_filters = ','.join(chain)
         cmd = [executable('ffmpeg'), '-v', 'error', '-ss', str(start), '-i', self.source.get(), '-t', str(end-start), '-vf', preview_filters, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
