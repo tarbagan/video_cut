@@ -6,10 +6,12 @@ import tempfile
 import time
 from pathlib import Path
 
+from media import CREATE_NO_WINDOW
+
 
 def stage(command, on_process, cwd=None, watch=None):
     with tempfile.TemporaryFile() as log:
-        process = subprocess.Popen(command, cwd=cwd, stdout=subprocess.DEVNULL, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW)
+        process = subprocess.Popen(command, cwd=cwd, stdout=subprocess.DEVNULL, stderr=log, creationflags=CREATE_NO_WINDOW)
         on_process(process)
         while process.poll() is None:
             if watch:
@@ -60,8 +62,11 @@ def export_ai(source, output, start, end, filters, ffmpeg, ffprobe, model_dir, o
         weight = model_dir / 'models' / f'realesr-general-x4v3.{extension}'
         if not weight.is_file():
             raise RuntimeError(f'Не найден файл модели: {weight}')
-    probe = subprocess.run([ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=r_frame_rate', '-of', 'default=noprint_wrappers=1:nokey=1', source], capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
-    source_fps = eval_fraction(probe.stdout.strip() or '25')
+    probe = subprocess.run([ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=r_frame_rate', '-of', 'default=noprint_wrappers=1:nokey=1', source], capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
+    try:
+        source_fps = eval_fraction(probe.stdout.strip() or '25')
+    except (ValueError, ZeroDivisionError):
+        source_fps = 25.0
     output_fps = source_fps * (2 if 'bwdif=mode=send_field' in filters else 1)
     total = end-start
     if total <= 0:
@@ -86,13 +91,13 @@ def export_ai(source, output, start, end, filters, ffmpeg, ffprobe, model_dir, o
             if filters:
                 command += ['-vf', filters]
             expected = max(1, int(length*output_fps))
-            stage(command + [str(raw/'%08d.png')], on_process, watch=lambda: report(0.3*min(1, len(list(raw.iterdir()))/expected), f'извлечено {len(list(raw.iterdir()))} / {expected} кадров'))
+            stage(command + [str(raw/'%08d.png')], on_process, watch=lambda: report(0.3*min(1, (n := len(list(raw.iterdir())))/expected), f'извлечено {n} / {expected} кадров'))
             count = len(list(raw.iterdir()))
             if not count:
                 raise RuntimeError('Не удалось извлечь кадры')
             report(0.3, f'извлечено {count} кадров')
             on_status(f'Часть {index+1}/{chunks}: ИИ обработка')
-            stage([str(model), '-i', str(raw), '-o', str(scaled), '-n', 'realesr-general-x4v3', '-s', '4', '-f', 'png'], on_process, str(model_dir), watch=lambda: report(0.3+0.55*min(1, len(list(scaled.iterdir()))/count), f'ИИ {len(list(scaled.iterdir()))} / {count} кадров'))
+            stage([str(model), '-i', str(raw), '-o', str(scaled), '-n', 'realesr-general-x4v3', '-s', '4', '-f', 'png'], on_process, str(model_dir), watch=lambda: report(0.3+0.55*min(1, (n := len(list(scaled.iterdir())))/count), f'ИИ {n} / {count} кадров'))
             report(0.85, f'ИИ обработал {count} кадров')
             codec = ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '18', '-b:v', '0'] if nvidia else ['-c:v', 'libx264', '-preset', 'fast', '-crf', '18']
             on_status(f'Часть {index+1}/{chunks}: сборка MP4')

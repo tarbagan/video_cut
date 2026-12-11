@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ai_export import ai_filters, temp_root, stage
 from export_jobs import encode_segment
+from media import CREATE_NO_WINDOW
 
 
 def export_rtx(source, output, interval, filters, ffmpeg, rtx_exe, on_process, on_progress):
@@ -27,7 +28,7 @@ def export_rtx(source, output, interval, filters, ffmpeg, rtx_exe, on_process, o
         on_progress(30, 'RTX VSR: обработка 2×')
         args = [str(tool), prepared, enhanced, '--vsr', '--scale', '2', '--vsr-quality', '3', '--codec', 'h264', '--backend', 'nvenc', '--no-audio']
         with tempfile.TemporaryFile() as log:
-            process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', bufsize=1, creationflags=subprocess.CREATE_NO_WINDOW, cwd=str(tool.parent))
+            process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', bufsize=1, creationflags=CREATE_NO_WINDOW, cwd=str(tool.parent))
             on_process(process)
             for line in process.stdout:
                 log.write(line.encode(errors='replace'))

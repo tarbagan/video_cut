@@ -2,13 +2,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from ai_export import export_ai
+from ai_export import concat_files, export_ai
+from media import CREATE_NO_WINDOW
 
 
 def encode_segment(command, duration, on_process, on_progress):
     command = command[:-1] + ['-progress', 'pipe:1', '-nostats', command[-1]]
     with tempfile.TemporaryFile() as log:
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=log, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=log, text=True, creationflags=CREATE_NO_WINDOW)
         on_process(process)
         frame = 0
         elapsed = 0.0
@@ -48,12 +49,4 @@ def export_segments(intervals, output, make_command, ai, source, filters, ffmpeg
         if len(parts) == 1:
             return
         on_progress(97, 'Склейка фрагментов…')
-        listing = Path(folder) / 'parts.txt'
-        listing.write_text(''.join(f"file '{Path(part).as_posix().replace(chr(39), chr(39)+chr(92)+chr(39)+chr(39))}'\n" for part in parts), encoding='utf-8')
-        with tempfile.TemporaryFile() as log:
-            process = subprocess.Popen([ffmpeg, '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', str(listing), '-c', 'copy', '-movflags', '+faststart', output], stdout=subprocess.DEVNULL, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW)
-            on_process(process)
-            process.wait()
-            if process.returncode:
-                log.seek(0)
-                raise RuntimeError(log.read().decode(errors='replace')[-1200:])
+        concat_files(ffmpeg, parts, output, on_process, folder)
